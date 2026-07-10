@@ -1,0 +1,17 @@
+[package]
+name = "redoubt-sensor-poll"
+description = "Phase-0 sensor: watches process launches (sysinfo) and file changes (FSEvents) with no Apple entitlement."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+redoubt-core = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+sysinfo = { workspace = true }
+notify = { workspace = true }

@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+# NOTE: members are added back incrementally as each crate is written, so the workspace
+# always compiles. Full set (target): core, brain, ipc, detect, respond, sensor-poll,
+# sensor-esf, cloud, daemon, redoubtctl.
+members = [
+    "crates/redoubt-core",
+    "crates/redoubt-brain",
+    "crates/redoubt-ipc",
+    "crates/redoubt-respond",
+    "crates/redoubt-sensor-poll",
+    "crates/redoubt-daemon",
+    "crates/redoubtctl",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+authors = ["Redoubt contributors"]
+repository = "https://github.com/erangross27/redoubt"
+
+[workspace.dependencies]
+# Internal crates
+redoubt-core = { path = "crates/redoubt-core" }
+redoubt-brain = { path = "crates/redoubt-brain" }
+redoubt-ipc = { path = "crates/redoubt-ipc" }
+redoubt-detect = { path = "crates/redoubt-detect" }
+redoubt-respond = { path = "crates/redoubt-respond" }
+redoubt-sensor-poll = { path = "crates/redoubt-sensor-poll" }
+
+# External
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sysinfo = "=0.30.13"
+notify = "6"
+libc = "0.2"

@@ -1,0 +1,166 @@
+//! `redoubtctl` — the local controller for `redoubtd`.
+//!
+//! It is a thin mouth over [`redoubt_ipc`]: every subcommand becomes exactly one [`Command`],
+//! and the reply is formatted for a human. The point worth noticing is that this binary contains
+//! *no* Redoubt logic — it only speaks the protocol. When the cloud console arrives it will send
+//! these same commands over a different transport, which is the whole design.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use redoubt_core::{Decision, Verdict};
+use redoubt_ipc::{default_socket_path, Client, Command, Response, StatusReport};
+
+#[derive(Parser)]
+#[command(
+    name = "redoubtctl",
+    about = "Control and inspect the Redoubt endpoint defense daemon",
+    version
+)]
+struct Cli {
+    /// Path to the daemon's command socket (defaults to ~/.redoubt/redoubtd.sock).
+    #[arg(long, global = true)]
+    socket: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Show daemon health and how settled the brain is on this host.
+    Status,
+    /// List the brain's most recent allow/deny decisions.
+    Decisions {
+        /// How many to show (most recent).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Inspect or update the active policy.
+    Policy {
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+    /// Terminate a process by pid — the command→action path the brain's verdicts drive.
+    Kill {
+        pid: i32,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyAction {
+    /// Print the active policy as JSON.
+    Get,
+    /// Replace the active policy from a JSON file.
+    Set {
+        /// Path to a policy JSON file.
+        file: PathBuf,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let socket = cli.socket.unwrap_or_else(default_socket_path);
+    let mut client = Client::connect(&socket).await?;
+
+    match cli.command {
+        Cmd::Status => {
+            if let Response::Status(s) = send(&mut client, Command::Status).await? {
+                print_status(&s);
+            }
+        }
+        Cmd::Decisions { limit } => {
+            if let Response::Decisions(d) = send(&mut client, Command::Decisions { limit }).await? {
+                print_decisions(&d);
+            }
+        }
+        Cmd::Policy { action } => match action {
+            PolicyAction::Get => {
+                if let Response::Policy(p) = send(&mut client, Command::GetPolicy).await? {
+                    println!("{}", serde_json::to_string_pretty(&p)?);
+                }
+            }
+            PolicyAction::Set { file } => {
+                let text = std::fs::read_to_string(&file)
+                    .with_context(|| format!("reading policy file {}", file.display()))?;
+                let policy = serde_json::from_str(&text)
+                    .with_context(|| format!("parsing policy file {}", file.display()))?;
+                send(&mut client, Command::SetPolicy(policy)).await?;
+                println!("policy updated");
+            }
+        },
+        Cmd::Kill { pid } => {
+            if let Response::Killed { pid } = send(&mut client, Command::Kill { pid }).await? {
+                println!("killed pid {pid}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Send a command and fail loudly if the daemon returned a protocol-level error.
+async fn send(client: &mut Client, cmd: Command) -> Result<Response> {
+    let response = client.request(&cmd).await?;
+    if let Response::Error(msg) = &response {
+        anyhow::bail!("{msg}");
+    }
+    Ok(response)
+}
+
+fn print_status(s: &StatusReport) {
+    println!("Redoubt daemon");
+    println!("  agent version   {}", s.agent_version);
+    println!("  protocol        v{}", s.protocol_version);
+    println!("  sensor          {}", s.sensor);
+    println!("  uptime          {}", human_duration(s.uptime_ms));
+    println!("  events seen     {}", s.events_seen);
+    println!("  decisions made  {}", s.decisions_made);
+    println!("  denies          {}", s.denies);
+    println!("  escalations     {}", s.escalations);
+    println!(
+        "  brain learned   {} launches (confidence {:.0}%)",
+        s.baseline_total_launches,
+        s.baseline_confidence * 100.0
+    );
+}
+
+fn print_decisions(decisions: &[Decision]) {
+    if decisions.is_empty() {
+        println!("(no decisions yet — trigger some activity and try again)");
+        return;
+    }
+    for d in decisions {
+        let verdict = match d.verdict {
+            Verdict::Deny => "DENY ",
+            Verdict::Allow if d.escalate => "ESCAL",
+            Verdict::Allow => "allow",
+        };
+        let pid = d.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into());
+        println!(
+            "[{}] score {:.2} conf {:.0}%  pid {}",
+            verdict,
+            d.score,
+            d.confidence * 100.0,
+            pid
+        );
+        for reason in &d.reasons {
+            println!("        · {reason}");
+        }
+    }
+}
+
+/// Render a millisecond span as a compact `1h2m3s` string.
+fn human_duration(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    if h > 0 {
+        format!("{h}h{m}m{s}s")
+    } else if m > 0 {
+        format!("{m}m{s}s")
+    } else {
+        format!("{s}s")
+    }
+}

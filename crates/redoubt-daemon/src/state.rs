@@ -1,0 +1,117 @@
+//! Shared daemon state: the brain plus the bookkeeping the command socket reports on.
+//!
+//! One [`DaemonState`] lives behind a mutex. The event loop calls [`DaemonState::assess`] for
+//! every observation; the socket handlers read counters and the decision ring. Centralising it
+//! here keeps `main.rs` to pure wiring.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+use redoubt_brain::Brain;
+use redoubt_core::{now_ms, Decision, Event, Policy, Verdict};
+use redoubt_ipc::{StatusReport, PROTOCOL_VERSION};
+use tracing::warn;
+
+/// How many recent decisions to retain for `redoubtctl decisions`.
+const RING_CAPACITY: usize = 500;
+
+pub struct DaemonState {
+    brain: Brain,
+    baseline_path: PathBuf,
+    decisions: VecDeque<Decision>,
+    started_ms: u64,
+    events_seen: u64,
+    denies: u64,
+    escalations: u64,
+    /// Observations folded in since the baseline was last persisted.
+    unsaved: u64,
+}
+
+impl DaemonState {
+    pub fn new(brain: Brain, baseline_path: PathBuf) -> Self {
+        DaemonState {
+            brain,
+            baseline_path,
+            decisions: VecDeque::with_capacity(RING_CAPACITY),
+            started_ms: now_ms(),
+            events_seen: 0,
+            denies: 0,
+            escalations: 0,
+            unsaved: 0,
+        }
+    }
+
+    /// Run one event through the brain, record the decision, and update counters.
+    pub fn assess(&mut self, event: &Event) -> Decision {
+        let decision = self.brain.assess(event);
+
+        self.events_seen += 1;
+        if decision.verdict == Verdict::Deny {
+            self.denies += 1;
+        }
+        if decision.escalate {
+            self.escalations += 1;
+        }
+
+        self.decisions.push_back(decision.clone());
+        if self.decisions.len() > RING_CAPACITY {
+            self.decisions.pop_front();
+        }
+        self.unsaved += 1;
+
+        decision
+    }
+
+    /// Persist the learned baseline if enough has accumulated since the last save.
+    pub fn maybe_save(&mut self, every: u64) {
+        if self.unsaved >= every {
+            self.save();
+        }
+    }
+
+    /// Persist the learned baseline now (also called on shutdown).
+    pub fn save(&mut self) {
+        match self.brain.baseline().save(&self.baseline_path) {
+            Ok(()) => self.unsaved = 0,
+            Err(e) => warn!(error = %e, path = %self.baseline_path.display(), "failed to persist baseline"),
+        }
+    }
+
+    /// Swap the active policy (from a `SetPolicy` command). Rule-based signals retune
+    /// immediately; watch-directory changes take effect on the next daemon restart.
+    pub fn set_policy(&mut self, policy: Policy) {
+        self.brain.set_policy(policy);
+    }
+
+    /// A clone of the active policy for `GetPolicy`.
+    pub fn policy(&self) -> Policy {
+        self.brain.policy().clone()
+    }
+
+    /// The most recent `limit` decisions, oldest first.
+    pub fn recent(&self, limit: usize) -> Vec<Decision> {
+        let take = limit.min(self.decisions.len());
+        self.decisions
+            .iter()
+            .skip(self.decisions.len() - take)
+            .cloned()
+            .collect()
+    }
+
+    /// A health + learning summary for `redoubtctl status`.
+    pub fn status(&self) -> StatusReport {
+        let baseline = self.brain.baseline();
+        StatusReport {
+            protocol_version: PROTOCOL_VERSION,
+            agent_version: env!("CARGO_PKG_VERSION").to_string(),
+            uptime_ms: now_ms().saturating_sub(self.started_ms),
+            sensor: "poll".to_string(),
+            events_seen: self.events_seen,
+            decisions_made: self.events_seen,
+            denies: self.denies,
+            escalations: self.escalations,
+            baseline_total_launches: baseline.total_launches,
+            baseline_confidence: baseline.confidence(),
+        }
+    }
+}

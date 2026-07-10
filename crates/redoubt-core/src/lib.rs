@@ -1,0 +1,237 @@
+//! Shared domain types for Redoubt.
+//!
+//! Everything here is transport-agnostic and sensor-agnostic. The Phase-0 polling
+//! sensor and the Phase-1 Endpoint Security sensor both emit [`Event`]s; the detection
+//! engine turns them into [`Alert`]s; the IPC/cloud layers serialize these types over
+//! the wire. Keeping the vocabulary in one crate is what lets a web console later speak
+//! the exact same language as the local CLI.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+/// Milliseconds since the Unix epoch. Used as a lightweight timestamp everywhere so we
+/// avoid a heavy datetime dependency in the hot path.
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Severity of an alert, ordered from least to most urgent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Severity {
+    /// A coarse numeric weight, handy for future incident scoring (Phase 3).
+    pub fn weight(self) -> u32 {
+        match self {
+            Severity::Info => 1,
+            Severity::Low => 10,
+            Severity::Medium => 30,
+            Severity::High => 60,
+            Severity::Critical => 100,
+        }
+    }
+}
+
+/// A snapshot of a process at the moment we observed it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub pid: i32,
+    pub ppid: i32,
+    pub name: String,
+    /// Absolute path to the executable, if we could resolve it.
+    pub exe: Option<String>,
+    /// Full argv, best effort.
+    pub cmd: Vec<String>,
+    /// Name of the parent process, if known — cheap lineage for rules like
+    /// "downloader spawned a shell".
+    pub parent_name: Option<String>,
+}
+
+/// What kind of thing happened on the host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventKind {
+    ProcessLaunched(ProcessInfo),
+    FileCreated { path: String },
+    FileModified { path: String },
+}
+
+/// A single security-relevant observation, timestamped.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Event {
+    pub ts_ms: u64,
+    pub kind: EventKind,
+}
+
+impl Event {
+    pub fn new(kind: EventKind) -> Self {
+        Event { ts_ms: now_ms(), kind }
+    }
+
+    /// The pid this event is about, when it has one. Lets the responder act ("kill it").
+    pub fn pid(&self) -> Option<i32> {
+        match &self.kind {
+            EventKind::ProcessLaunched(p) => Some(p.pid),
+            _ => None,
+        }
+    }
+}
+
+/// A detection result: something the engine judged worth surfacing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Alert {
+    pub ts_ms: u64,
+    /// Stable rule identifier, e.g. `exec_from_suspicious_dir`.
+    pub rule_id: String,
+    pub title: String,
+    pub severity: Severity,
+    /// MITRE ATT&CK technique id, e.g. `T1543.001`.
+    pub mitre: Option<String>,
+    /// Human-readable explanation — the "analyst's note".
+    pub detail: String,
+    /// The process this alert concerns, so a responder can act on it.
+    pub pid: Option<i32>,
+}
+
+/// Verdict returned for a real-time authorization event (Phase 1 ESF `AUTH` events).
+/// Defined now so the type vocabulary is stable before we can enforce it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    Allow,
+    Deny,
+}
+
+/// Runtime configuration for the engine. Serializable so it can be fetched/pushed by a
+/// controller (local CLI now, cloud later) with `GetPolicy` / `SetPolicy`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Policy {
+    /// Executables launched from these directories are treated as suspicious.
+    pub suspicious_dirs: Vec<String>,
+    /// Directories whose file changes we watch (persistence locations, etc.).
+    pub watch_dirs: Vec<String>,
+    /// Rule ids that are active. Empty means "all built-in rules".
+    pub enabled_rules: Vec<String>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/unknown".into());
+        Policy {
+            suspicious_dirs: vec![
+                "/tmp".into(),
+                "/private/tmp".into(),
+                format!("{home}/Downloads"),
+            ],
+            watch_dirs: vec![
+                format!("{home}/Library/LaunchAgents"),
+                "/Library/LaunchAgents".into(),
+                "/Library/LaunchDaemons".into(),
+            ],
+            enabled_rules: Vec::new(),
+        }
+    }
+}
+
+impl Policy {
+    /// Whether a rule is active under this policy.
+    pub fn rule_enabled(&self, rule_id: &str) -> bool {
+        self.enabled_rules.is_empty() || self.enabled_rules.iter().any(|r| r == rule_id)
+    }
+}
+
+/// A fixed-order numeric feature vector describing one event. This is the brain's input —
+/// keep the field order stable so a trained model's weights line up (Phase 2b).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Features {
+    /// 1.0 if the executable ran from a policy "suspicious" directory.
+    pub from_suspicious_dir: f32,
+    /// 1.0 if the binary is unsigned or its provenance is unknown (Phase-0 proxy).
+    pub unsigned_or_unknown: f32,
+    /// 1.0 if the parent process is a known downloader/interpreter (curl|sh style).
+    pub parent_is_downloader: f32,
+    /// 0..1 how rare this executable path is *on this host* — from the online baseline.
+    pub path_rarity: f32,
+    /// 0..1 normalized Shannon entropy of the process name (random names score high).
+    pub name_entropy: f32,
+    /// 0..1 the launch hour of day, normalized (time-of-day context).
+    pub launch_hour_norm: f32,
+    /// 1.0 if the event writes a persistence location (LaunchAgents/Daemons plist).
+    pub is_persistence_write: f32,
+}
+
+impl Features {
+    /// Number of features — the model input dimension.
+    pub const DIM: usize = 7;
+
+    /// Stable feature names, index-aligned with [`Features::to_vec`].
+    pub const NAMES: [&'static str; Self::DIM] = [
+        "from_suspicious_dir",
+        "unsigned_or_unknown",
+        "parent_is_downloader",
+        "path_rarity",
+        "name_entropy",
+        "launch_hour_norm",
+        "is_persistence_write",
+    ];
+
+    /// Flatten to a fixed-order vector — the model input (Phase 2b).
+    pub fn to_vec(&self) -> Vec<f32> {
+        vec![
+            self.from_suspicious_dir,
+            self.unsigned_or_unknown,
+            self.parent_is_downloader,
+            self.path_rarity,
+            self.name_entropy,
+            self.launch_hour_norm,
+            self.is_persistence_write,
+        ]
+    }
+}
+
+/// Which tier of the brain produced a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionSource {
+    /// Deterministic rules only (Tier 0).
+    Rules,
+    /// Per-host adaptive anomaly baseline only.
+    Baseline,
+    /// Rules fused with the baseline (the Phase-0 hot-path brain).
+    Fused,
+    /// The self-trained model (Phase 2b).
+    Model,
+    /// The cloud LLM strategist (Tier 2).
+    Strategist,
+}
+
+/// The output of the Decision Brain — the block/approve call that is the centre of Redoubt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Decision {
+    pub ts_ms: u64,
+    /// The block/approve verdict. In Phase 0 (polling sensor) this is advisory — what the brain
+    /// *would* enforce once the Phase-1 ESF `AUTH` path can actually block.
+    pub verdict: Verdict,
+    /// 0.0 (benign) .. 1.0 (malicious).
+    pub score: f32,
+    /// 0.0 .. 1.0 — grows as the host baseline accumulates evidence (low while still learning).
+    pub confidence: f32,
+    /// Human-readable "why" — the analyst's note.
+    pub reasons: Vec<String>,
+    pub source: DecisionSource,
+    /// True when the local brain is unsure and wants the Tier-2 strategist to weigh in.
+    pub escalate: bool,
+    /// The process this decision concerns, if any.
+    pub pid: Option<i32>,
+}

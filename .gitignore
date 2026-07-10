@@ -1,0 +1,21 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock.orig
+
+# Redoubt runtime
+*.sock
+/.redoubt
+
+# macOS
+.DS_Store
+
+# Editor
+.idea/
+.vscode/
+*.swp
+
+# Xcode (Phase 1 System Extension)
+extension/build/
+extension/DerivedData/
+*.xcuserstate

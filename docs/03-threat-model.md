@@ -1,0 +1,67 @@
+# 03 — Threat Model
+
+## Who we are defending against
+
+The forward-looking adversary is an **autonomous attacker agent**: offensive tooling that, once it
+has a foothold, probes and adapts at machine speed without a human in the loop. It will enumerate
+the host, try persistence, attempt privilege escalation and credential theft, and pivot — adjusting
+its approach based on what does and doesn't get caught.
+
+Two consequences shape Redoubt:
+
+1. **Speed.** A human-paced response loses. Detection *and* the block must happen on-device, in the
+   event's own critical path.
+2. **Unpredictability as defense.** If the attacker can learn Redoubt's decision boundary, it will
+   craft actions that stay just under it. The adaptive per-host baseline means the boundary is not a
+   fixed, shippable artifact — it is a function of this host's history. The attacker operates under
+   doubt about which move trips the wire.
+
+## Assets
+
+- Kernel/OS integrity and the code-signing trust chain.
+- User credentials, keychains, TCC-protected data (camera, mic, disk, etc.).
+- Persistence surfaces (LaunchAgents/Daemons, login items, cron, dylib insertion).
+- Redoubt itself: its daemon, its command socket, and — critically — its learned baseline.
+
+## MITRE ATT&CK (macOS) — coverage map
+
+| Tactic | Technique (examples) | Phase-0 signal | Planned |
+| --- | --- | --- | --- |
+| Execution | `T1059` command/scripting; `curl \| sh` | `parent_is_downloader`, `from_suspicious_dir` | ESF `EXEC` args, script content |
+| Persistence | `T1543.001/.004` LaunchAgents/Daemons | `is_persistence_write` (plist watch) | plist parsing, `RunAtLoad` inspection |
+| Persistence | `T1547` login items, `T1053` cron/at | — | Phase 2 rules |
+| Priv. Esc. | `T1548` sudo/setuid abuse | — | ESF + rule engine |
+| Defense Evasion | `T1027` obfuscated/dropped payloads | `name_entropy`, `path_rarity` | YARA (`yara-x`), entropy on file bytes |
+| Defense Evasion | `T1553` subvert trust controls | `unsigned_or_unknown` (path proxy) | real signature verification |
+| Credential Access | `T1555` keychains, `T1552` files | — | file-access rules, TCC events |
+| Injection | `T1055` `DYLD_INSERT_LIBRARIES`, dylib hijack | — | ESF env/`MMAP` events |
+| C2 / Exfil | `T1071`, `T1041` | — | Network Extension (Phase 3) |
+
+Phase 0 deliberately covers a narrow, high-signal slice end-to-end rather than a shallow bit of
+everything. Each later phase deepens a column.
+
+## Attacks against Redoubt itself
+
+- **Baseline poisoning.** The subtlest threat: an attacker who runs their tool quietly and often, or
+  seeds lookalike entries, to teach the baseline that "malicious is normal here" and drive
+  `path_rarity` down. Mitigations (Phase 2b+): trust-weight what `learn()` accepts (don't let a
+  low-confidence period fully normalise a binary; discount events that were themselves near the deny
+  band); cap how fast any single path's rarity can decay; keep an immutable floor of rule signals
+  that adaptation can never suppress; alert on suspiciously rapid "familiarisation."
+- **Killing or blinding the daemon.** A privileged attacker may try to terminate `redoubtd` or
+  unload the (future) system extension. Mitigations: run as a privileged, restartable service; ESF
+  itself can protect the extension; tamper events are high-severity.
+- **Socket abuse.** The command socket can kill processes and change policy. It lives under
+  `~/.redoubt/` with owner-only intent; Phase 4 adds authentication for any non-local controller,
+  and the endpoint never listens inbound from the internet.
+- **Model extraction / evasion.** Even with the on-device model, the per-host baseline and the
+  rules floor mean a globally-crafted evasion still faces a locally-shaped boundary.
+
+## Honest limitations (Phase 0)
+
+- **Polling misses short-lived processes.** A process that starts and exits inside one 400 ms
+  sample can go unseen. This is precisely why Phase 1 moves to real-time ESF `EXEC` events.
+- **Provenance is a path heuristic, not a signature check.** "Unsigned/unknown" is inferred from the
+  executable's path prefix today; real code-signature verification arrives with ESF.
+- **Deny is advisory in Phase 0.** The polling sensor observes; it cannot block. The verdict is real,
+  the enforcement is not — yet.

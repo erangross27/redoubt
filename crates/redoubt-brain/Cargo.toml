@@ -1,0 +1,17 @@
+[package]
+name = "redoubt-brain"
+description = "The Decision Brain — the centre of Redoubt. Turns events into features, keeps a per-host adaptive baseline, and returns the allow/deny decision."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+redoubt-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

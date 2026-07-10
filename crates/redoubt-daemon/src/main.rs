@@ -1,0 +1,165 @@
+//! `redoubtd` — the Redoubt daemon.
+//!
+//! Wiring only: it starts the Phase-0 sensor, streams every observation through the Decision
+//! Brain, keeps a ring of recent decisions, and serves the command socket. The interesting
+//! judgement all lives in `redoubt-brain`; this binary is the body around that brain.
+
+mod state;
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use redoubt_brain::{Brain, HostBaseline};
+use redoubt_core::{Decision, Event, EventKind, Policy, Verdict};
+use redoubt_ipc::{
+    default_socket_path, read_msg, runtime_dir, write_msg, Command, Response,
+};
+use redoubt_respond::KillOutcome;
+use tokio::io::BufReader;
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Mutex;
+use tracing::{debug, error, info, warn};
+
+use crate::state::DaemonState;
+
+/// Persist the learned baseline every this-many observations.
+const SAVE_EVERY: u64 = 25;
+
+type Shared = Arc<Mutex<DaemonState>>;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    init_tracing();
+
+    let runtime = runtime_dir();
+    std::fs::create_dir_all(&runtime)?;
+    let baseline_path = runtime.join("baseline.json");
+    let socket_path = default_socket_path();
+
+    // The brain starts from whatever it learned on previous runs, so it keeps getting smarter
+    // about this host across restarts.
+    let policy = Policy::default();
+    let baseline = HostBaseline::load(&baseline_path);
+    info!(
+        learned_launches = baseline.total_launches,
+        "loaded host baseline"
+    );
+    let brain = Brain::new(policy.clone(), baseline);
+    let state: Shared = Arc::new(Mutex::new(DaemonState::new(brain, baseline_path)));
+
+    // Sensor → brain event loop.
+    let mut events = redoubt_sensor_poll::spawn(&policy)?;
+    info!("poll sensor started (process + file watch)");
+    let ev_state = state.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            let mut st = ev_state.lock().await;
+            let decision = st.assess(&event);
+            log_decision(&event, &decision);
+            st.maybe_save(SAVE_EVERY);
+        }
+        warn!("sensor stream ended");
+    });
+
+    // Command socket.
+    let _ = std::fs::remove_file(&socket_path); // clear a stale socket from a previous run
+    let listener = UnixListener::bind(&socket_path)?;
+    info!(socket = %socket_path.display(), "redoubtd listening for commands");
+
+    tokio::select! {
+        result = accept_loop(listener, state.clone()) => {
+            if let Err(e) = result {
+                error!(error = %e, "accept loop terminated");
+            }
+        }
+        _ = tokio::signal::ctrl_c() => {
+            info!("shutdown signal received");
+        }
+    }
+
+    // Persist everything the brain learned before we go.
+    state.lock().await.save();
+    let _ = std::fs::remove_file(&socket_path);
+    info!("redoubtd stopped");
+    Ok(())
+}
+
+/// Accept controller connections forever, one task per connection.
+async fn accept_loop(listener: UnixListener, state: Shared) -> Result<()> {
+    loop {
+        let (stream, _addr) = listener.accept().await?;
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle_conn(stream, state).await {
+                warn!(error = %e, "connection error");
+            }
+        });
+    }
+}
+
+/// Serve one controller connection: read commands, dispatch, reply, until the peer disconnects.
+async fn handle_conn(stream: UnixStream, state: Shared) -> Result<()> {
+    let mut io = BufReader::new(stream);
+    while let Some(cmd) = read_msg::<_, Command>(&mut io).await? {
+        let response = dispatch(cmd, &state).await;
+        write_msg(&mut io, &response).await?;
+    }
+    Ok(())
+}
+
+/// Map one command to its response. This is the whole control surface — the same surface the
+/// cloud connector will drive in Phase 4.
+async fn dispatch(cmd: Command, state: &Shared) -> Response {
+    match cmd {
+        Command::Status => Response::Status(state.lock().await.status()),
+        Command::GetPolicy => Response::Policy(state.lock().await.policy()),
+        Command::SetPolicy(policy) => {
+            state.lock().await.set_policy(policy);
+            info!("policy updated via command");
+            Response::Ok
+        }
+        Command::Decisions { limit } => Response::Decisions(state.lock().await.recent(limit)),
+        Command::Kill { pid } => match redoubt_respond::kill_process(pid) {
+            Ok(KillOutcome::Signalled) => {
+                info!(pid, "kill command executed");
+                Response::Killed { pid }
+            }
+            Ok(KillOutcome::AlreadyGone) => {
+                Response::Error(format!("pid {pid} was not running"))
+            }
+            Err(e) => Response::Error(e.to_string()),
+        },
+    }
+}
+
+/// Emit a decision to the log, loud for denials, quiet for the benign majority.
+fn log_decision(event: &Event, decision: &Decision) {
+    let subject = match &event.kind {
+        EventKind::ProcessLaunched(p) => p.exe.clone().unwrap_or_else(|| p.name.clone()),
+        EventKind::FileCreated { path } | EventKind::FileModified { path } => path.clone(),
+    };
+
+    match decision.verdict {
+        Verdict::Deny => warn!(
+            score = decision.score,
+            confidence = decision.confidence,
+            pid = ?decision.pid,
+            subject = %subject,
+            reasons = ?decision.reasons,
+            "DENY (would block)"
+        ),
+        Verdict::Allow if decision.escalate => info!(
+            score = decision.score,
+            pid = ?decision.pid,
+            subject = %subject,
+            "escalate → Tier-2 strategist"
+        ),
+        Verdict::Allow => debug!(score = decision.score, subject = %subject, "allow"),
+    }
+}
+
+fn init_tracing() {
+    use tracing_subscriber::{fmt, EnvFilter};
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    fmt().with_env_filter(filter).with_target(false).init();
+}
