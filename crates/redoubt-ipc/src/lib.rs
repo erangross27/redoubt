@@ -48,6 +48,8 @@ pub struct StatusReport {
     pub uptime_ms: u64,
     /// Which sensor is feeding the brain (`poll` in Phase 0, `esf` in Phase 1).
     pub sensor: String,
+    /// The active trained model's id, or `None` if the brain is running rules+heuristic only.
+    pub model_id: Option<String>,
     pub events_seen: u64,
     pub decisions_made: u64,
     /// Decisions whose verdict was `Deny` (would-block).

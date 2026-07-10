@@ -65,16 +65,21 @@ It persists to `~/.redoubt/baseline.json` and reloads on start, so the brain kee
 across restarts. This is the mechanism behind the "doubt": the boundary is a function of this host's
 lived history, which an attacker cannot observe or replay.
 
-## Decision fusion (Phase 0)
+## Decision fusion
 
-Two independent signals are combined:
+Two independent signals combine:
 
 - **Rule signal** — deterministic, explainable weights (suspicious dir `+0.45`, downloader parent
-  `+0.40`, persistence write `+0.50`, unsigned `+0.15`), summed and capped at 1.0.
-- **Anomaly signal** — `0.75·path_rarity + 0.25·name_entropy`, *damped ×0.4 for trusted binaries*
-  so expected system tools don't light up merely for being new.
+  `+0.40`, persistence write `+0.50`, unsigned `+0.15`), summed and capped at 1.0. This is the
+  **explainable floor**: the scorer can never talk a known-bad pattern *down* below it.
+- **Scorer signal** — the component the star provides:
+  - **With the trained model loaded (default):** the model's learned probability over the full
+    `Features` vector. `source = Model`, and the decision carries a `trained model … scored N`
+    reason. The adaptive `path_rarity` is a model input, so it stays host-personal.
+  - **Without a model:** a hand-tuned heuristic `0.75·path_rarity + 0.25·name_entropy`, damped ×0.4
+    for trusted binaries. `source = Fused`. This keeps the brain working out of the box.
 
-They fuse with **noisy-OR**: `score = 1 − (1 − rule)·(1 − anomaly)`. Independent evidence combines
+They fuse with **noisy-OR**: `score = 1 − (1 − rule)·(1 − scorer)`. Independent evidence combines
 *toward* a block — two moderate signals (unsigned **and** from `/tmp`) cross the line even when no
 single one is decisive — while a quiet, fully-learned host stays near zero. Linear averaging, which
 we tried first, drowned strong signals; noisy-OR is the fix (see the tests).
@@ -91,12 +96,34 @@ In Phase 0 the polling sensor is observe-only, so a `Deny` is what the brain *wo
 decision, score, and reasons are all real. Phase 1's `AUTH` path turns the same verdict into an
 actual block.
 
+## The shipped model (built, today)
+
+The star trains itself and rides along in the binary:
+
+- **`redoubt-train`** builds a labeled dataset, fits the logistic-linear scorer by gradient descent,
+  reports accuracy, and writes `redoubt-brain/models/redoubt-model.json`.
+- That file is **committed and baked into the binary** via `include_str!` (`LinearModel::embedded`),
+  so every install carries a working model — no download, no external inference runtime. A site can
+  override it at runtime by dropping `~/.redoubt/model.json`.
+- `LinearModel::validate` refuses a model whose `feature_names` don't match `Features::NAMES`, so a
+  schema change can never silently score the wrong weights against the wrong inputs.
+
+Run `cargo run -p redoubt-train` to regenerate it. The current model trains to ~95% on the synthetic
+set; `redoubtctl status` shows which model is live (`model  redoubt-linear-v1`).
+
+### On the training data (honest note)
+
+Phase 0 has no real host telemetry, so training uses a **synthetic** dataset whose class-conditional
+feature distributions encode domain knowledge (malicious → unsigned, from `/tmp`, downloader parent,
+rare, high-entropy; benign → the opposite), with deliberate overlap so it isn't trivially separable.
+It's a real, tested bootstrap model — and the *same pipeline* retrains on genuine `Event` telemetry
+once the ESF sensor collects it. The generator is a seeded LCG, so the committed weights are
+reproducible.
+
 ## Roadmap for the brain
 
-- **Phase 2b — the shipped model.** Train a compact model offline (`training/`), export to ONNX,
-  load on-device with `tract` (pure-Rust, no runtime dependency, embeds in the installer). It reads
-  the same `Features` and returns the same `Decision` — `source` becomes `Model`. The rules remain
-  as an explainable floor.
+- **Richer capacity when needed.** A `tract`/ONNX backend slots in behind the same `score` call if a
+  linear model stops being enough — the `Decision` contract and everyone downstream are unaffected.
 - **Online adaptation, hardened.** `learn()` is deliberately a separate, public step so it can be
   trust-weighted — the defense against an attacker slowly teaching the baseline that malicious is
   normal (see [threat model](03-threat-model.md)).

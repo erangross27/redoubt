@@ -106,6 +106,7 @@ impl DaemonState {
             agent_version: env!("CARGO_PKG_VERSION").to_string(),
             uptime_ms: now_ms().saturating_sub(self.started_ms),
             sensor: "poll".to_string(),
+            model_id: self.brain.model_id().map(|s| s.to_string()),
             events_seen: self.events_seen,
             decisions_made: self.events_seen,
             denies: self.denies,

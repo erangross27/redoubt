@@ -115,6 +115,10 @@ fn print_status(s: &StatusReport) {
     println!("  agent version   {}", s.agent_version);
     println!("  protocol        v{}", s.protocol_version);
     println!("  sensor          {}", s.sensor);
+    println!(
+        "  model           {}",
+        s.model_id.as_deref().unwrap_or("(none — rules+heuristic)")
+    );
     println!("  uptime          {}", human_duration(s.uptime_ms));
     println!("  events seen     {}", s.events_seen);
     println!("  decisions made  {}", s.decisions_made);

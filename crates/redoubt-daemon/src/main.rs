@@ -9,7 +9,7 @@ mod state;
 use std::sync::Arc;
 
 use anyhow::Result;
-use redoubt_brain::{Brain, HostBaseline};
+use redoubt_brain::{Brain, HostBaseline, LinearModel};
 use redoubt_core::{Decision, Event, EventKind, Policy, Verdict};
 use redoubt_ipc::{
     default_socket_path, read_msg, runtime_dir, write_msg, Command, Response,
@@ -34,6 +34,7 @@ async fn main() -> Result<()> {
     let runtime = runtime_dir();
     std::fs::create_dir_all(&runtime)?;
     let baseline_path = runtime.join("baseline.json");
+    let model_path = runtime.join("model.json");
     let socket_path = default_socket_path();
 
     // The brain starts from whatever it learned on previous runs, so it keeps getting smarter
@@ -44,7 +45,21 @@ async fn main() -> Result<()> {
         learned_launches = baseline.total_launches,
         "loaded host baseline"
     );
-    let brain = Brain::new(policy.clone(), baseline);
+
+    // The star: prefer a site-provided model dropped next to the baseline; otherwise use the model
+    // baked into this binary at build time (the one that ships in the installer).
+    let model = match LinearModel::load(&model_path) {
+        Some(m) => {
+            info!(model = %m.id, source = "override", path = %model_path.display(), "loaded model");
+            m
+        }
+        None => {
+            let m = LinearModel::embedded();
+            info!(model = %m.id, source = "embedded", "loaded model");
+            m
+        }
+    };
+    let brain = Brain::new(policy.clone(), baseline).with_model(model);
     let state: Shared = Arc::new(Mutex::new(DaemonState::new(brain, baseline_path)));
 
     // Sensor → brain event loop.

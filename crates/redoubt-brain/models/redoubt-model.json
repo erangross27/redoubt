@@ -1,0 +1,26 @@
+{
+  "id": "redoubt-linear-v1",
+  "kind": "logistic-linear",
+  "feature_names": [
+    "from_suspicious_dir",
+    "unsigned_or_unknown",
+    "parent_is_downloader",
+    "path_rarity",
+    "name_entropy",
+    "launch_hour_norm",
+    "is_persistence_write"
+  ],
+  "weights": [
+    1.0190613,
+    0.9766428,
+    0.7440125,
+    0.75301874,
+    0.46594107,
+    -0.49588645,
+    0.45836282
+  ],
+  "bias": -1.098921,
+  "trained_examples": 20000,
+  "train_accuracy": 0.947,
+  "notes": "Trained on synthetic priors by redoubt-train; retrain on real host telemetry."
+}

@@ -544,6 +544,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "redoubt-train"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "redoubt-brain",
+ "redoubt-core",
+]
+
+[[package]]
 name = "redoubtctl"
 version = "0.1.0"
 dependencies = [

@@ -8,21 +8,25 @@ else — sensors, protocol, responder — is plumbing that feeds it or carries o
 
 What makes the brain worth building:
 
+- **It is our own trained model, shipped in the installer.** `redoubt-train` fits a compact model we
+  own; the weights are committed and **baked into the binary** (`include_str!`), so every install
+  carries a working model with no download and no external inference runtime. It runs fully
+  on-device.
 - **It runs on-device and adapts.** It keeps a per-host baseline of what "normal" looks like *here*
-  and folds every observation back in. A program that is routine on this Mac scores low; something
-  never-seen and out-of-place scores high. Because that boundary is learned per endpoint, an
-  attacker cannot pre-compute what Redoubt will flag — the uncertainty is the weapon (the *doubt* in
-  Redoubt).
-- **It is fast and explainable.** Phase 0 is a rules-plus-adaptive-baseline engine that returns a
-  verdict, a score, a confidence, and human-readable reasons — the analyst's note — in microseconds.
-  A self-trained model (loaded via `tract`) slots into the same contract in a later phase without
-  changing anyone downstream.
+  and folds every observation back in — and that baseline feeds the model. A program that is routine
+  on this Mac scores low; something never-seen and out-of-place scores high. Because that boundary is
+  learned per endpoint, an attacker cannot pre-compute what Redoubt will flag — the uncertainty is
+  the weapon (the *doubt* in Redoubt).
+- **It is fast and explainable.** The model plus a rules floor returns a verdict, a score, a
+  confidence, and human-readable reasons — the analyst's note — in microseconds. If linear capacity
+  ever runs out, a `tract`/ONNX backend slots in behind the same call without changing anyone
+  downstream.
 - **It escalates, it doesn't guess.** Uncertain cases are flagged for a Tier-2 cloud strategist
   (an LLM) that reasons about the hard ones off the hot path. The local brain never blocks on it.
 
 > Status: **Phase 0 (v0.1)** — a runnable vertical slice. Process + file sensing, the adaptive
-> brain, a command socket, and a CLI that can inspect decisions and kill a process. No Apple
-> entitlement required.
+> brain **driven by a self-trained model baked into the binary**, a command socket, and a CLI that
+> can inspect decisions and kill a process. No Apple entitlement required.
 
 ## Quick start
 
@@ -54,12 +58,24 @@ cargo run -p redoubtctl -- decisions --limit 5
 cargo run -p redoubtctl -- kill <pid>    # the command→action path the web console will reuse
 ```
 
+### Retrain the shipped model
+
+```sh
+cargo run -p redoubt-train               # fits the model, prints accuracy + weights,
+                                         # regenerates crates/redoubt-brain/models/redoubt-model.json
+cargo build -p redoubt-daemon            # the new weights bake into the binary
+```
+
+The daemon loads the baked-in model by default, or a `~/.redoubt/model.json` override if present.
+`redoubtctl status` shows which model is live.
+
 ## Workspace
 
 | Crate | Role |
 | --- | --- |
 | `redoubt-core` | Shared vocabulary: `Event`, `Features`, `Decision`, `Policy`, `Verdict`. |
-| **`redoubt-brain`** | **The star.** Feature extraction, the adaptive `HostBaseline`, the allow/deny decision. |
+| **`redoubt-brain`** | **The star.** Feature extraction, the adaptive `HostBaseline`, the trained model, the allow/deny decision. |
+| `redoubt-train` | Offline training pipeline that regenerates the shipped, baked-in model. |
 | `redoubt-ipc` | The command protocol (`Command`/`Response`) + local Unix-socket client. One contract, two transports. |
 | `redoubt-respond` | The enforcing hand: `kill` today; quarantine / isolate later. |
 | `redoubt-sensor-poll` | Phase-0 sensor: process launches (`sysinfo`) + file changes (FSEvents), no entitlement. |

@@ -11,6 +11,7 @@ members = [
     "crates/redoubt-sensor-poll",
     "crates/redoubt-daemon",
     "crates/redoubtctl",
+    "crates/redoubt-train",
 ]
 
 [workspace.package]

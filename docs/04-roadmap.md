@@ -16,6 +16,19 @@ Each phase is independently demoable. The brain leads; sensing and enforcement d
 reasons (including the adaptive "rarely seen on this host" signal), and kill it via `redoubtctl`.
 *Verified.*
 
+### Phase 2b — the shipped, self-trained model — v0.1 ✅ (brought forward, since the brain is the star)
+
+- `redoubt-brain::model` — a compact logistic-linear scorer over the `Features` vector, loaded on
+  device, fused with the rules floor via noisy-OR (`source = Model`). Explains itself in decisions.
+- `redoubt-train` — the offline pipeline: synthetic-but-grounded dataset → gradient descent → writes
+  the committed model file. ~95% on the synthetic set; reproducible (seeded).
+- The model is **baked into the binary** (`include_str!` / `LinearModel::embedded`) so it ships in
+  the installer, with a runtime `~/.redoubt/model.json` override. Feature-schema validation guards
+  against silent drift. **Verified** end-to-end: the shipped model drives a real `DENY`.
+
+Still ahead for the model: retrain on real telemetry (needs Phase 1's sensor), a `tract`/ONNX
+backend if linear capacity runs out, and poisoning-hardened online adaptation.
+
 ## Phase 1 — Real-time ESF sensor — v0.2 (entitlement / dev mode)
 
 - `extension/`: thin macOS System Extension bundle (the only Swift/Obj-C in the project).
@@ -30,11 +43,10 @@ reasons (including the adaptive "rarely seen on this host" signal), and kill it 
   credential access, suspicious spawns.
 - `yara-x` binary scanning; process-lineage and signature enrichment; richer behavioral baselining.
 
-### Phase 2b — the shipped model (the brain grows up)
+### Phase 2b — retrain & harden (extends the shipped model above)
 
-- Offline training pipeline in `training/`; export to ONNX; load on-device with `tract`.
-- Model reads the same `Features`, returns the same `Decision` (`source = Model`); rules remain the
-  explainable floor. Ships inside the installer — no external inference runtime.
+- Retrain the shipped model on real `Event` telemetry once the ESF sensor collects it.
+- Optional `tract`/ONNX backend behind the same `score` call if linear capacity runs out.
 - Baseline-poisoning hardening on the `learn()` path (trust-weighting, decay caps).
 
 ## Phase 3 — Response + incident correlation — v0.4

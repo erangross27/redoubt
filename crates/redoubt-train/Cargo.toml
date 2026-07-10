@@ -1,0 +1,19 @@
+[package]
+name = "redoubt-train"
+description = "Trains the Redoubt Decision Brain's model and regenerates the shipped model file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "redoubt-train"
+path = "src/main.rs"
+
+[dependencies]
+redoubt-core = { workspace = true }
+redoubt-brain = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }

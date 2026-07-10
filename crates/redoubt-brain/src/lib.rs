@@ -23,6 +23,9 @@ use redoubt_core::{
 use serde::{Deserialize, Serialize};
 
 pub mod features;
+pub mod model;
+
+pub use model::LinearModel;
 
 /// Score at or above which the brain would **deny** (block) the action.
 pub const DENY_THRESHOLD: f32 = 0.80;
@@ -85,20 +88,42 @@ impl HostBaseline {
     }
 }
 
-/// The Decision Brain. Owns the policy and the adaptive host baseline, and produces the
-/// allow/deny [`Decision`] for every event.
+/// The Decision Brain. Owns the policy, the adaptive host baseline, and (optionally) the trained
+/// model, and produces the allow/deny [`Decision`] for every event.
+///
+/// The model is optional on purpose: with one loaded, its learned score replaces the hand-tuned
+/// heuristic anomaly signal (`source` becomes [`DecisionSource::Model`]); without one, the brain
+/// falls back to the rules-plus-heuristic engine. Either way the rule signals remain an
+/// explainable floor and the adaptive features stay in play.
 pub struct Brain {
     policy: Policy,
     baseline: HostBaseline,
+    model: Option<LinearModel>,
 }
 
 impl Brain {
-    /// Build a brain from a policy and a (possibly pre-learned) baseline.
+    /// Build a brain from a policy and a (possibly pre-learned) baseline, with no model loaded.
     pub fn new(policy: Policy, baseline: HostBaseline) -> Self {
-        Brain { policy, baseline }
+        Brain { policy, baseline, model: None }
     }
 
-    /// Convenience: default policy and an empty baseline.
+    /// Attach the trained model (builder style): `Brain::new(p, b).with_model(LinearModel::embedded())`.
+    pub fn with_model(mut self, model: LinearModel) -> Self {
+        self.model = Some(model);
+        self
+    }
+
+    /// Swap (or clear) the active model at runtime, e.g. after a model update is pushed.
+    pub fn set_model(&mut self, model: Option<LinearModel>) {
+        self.model = model;
+    }
+
+    /// The id of the active model, if any (for `redoubtctl status`).
+    pub fn model_id(&self) -> Option<&str> {
+        self.model.as_ref().map(|m| m.id.as_str())
+    }
+
+    /// Convenience: default policy and an empty baseline, no model.
     pub fn with_defaults() -> Self {
         Brain::new(Policy::default(), HostBaseline::default())
     }
@@ -163,14 +188,10 @@ impl Brain {
         }
         let rule = rule.min(1.0);
 
-        // Adaptive anomaly signal — this is what personalises the brain to the host. Trusted
-        // system/app binaries have their novelty damped (they are expected to appear), so only
-        // genuinely out-of-place programs light up the baseline.
+        // Descriptive adaptive reasons — these explain the feature inputs and are worth surfacing
+        // whichever scorer runs. Trusted (system/app) provenance damps novelty: such binaries are
+        // expected to appear, so only genuinely out-of-place programs read as anomalous.
         let trusted = f.unsigned_or_unknown < 0.5;
-        let mut anomaly = (0.75 * f.path_rarity + 0.25 * f.name_entropy).clamp(0.0, 1.0);
-        if trusted {
-            anomaly *= 0.4;
-        }
         if !trusted && f.path_rarity > 0.8 && self.baseline.total_launches > 0 {
             reasons.push(format!(
                 "rarely seen on this host (rarity {:.2}) — anomalous vs. the learned baseline",
@@ -184,10 +205,29 @@ impl Brain {
             ));
         }
 
-        // Noisy-OR fusion: independent signals combine toward 1.0, so a couple of strong
-        // indicators (e.g. unsigned + launched from /tmp) push past the deny threshold even
-        // when no single one is decisive. A quiet, fully-learned host stays near 0.
-        let score = (1.0 - (1.0 - rule) * (1.0 - anomaly)).clamp(0.0, 1.0);
+        // The scorer component. With a trained model loaded, its learned probability replaces the
+        // hand-tuned heuristic — the model is the star. Without one, fall back to the heuristic
+        // anomaly signal so the brain still works out of the box.
+        let (component, source) = match &self.model {
+            Some(model) => {
+                let ms = model.score(f);
+                reasons.push(format!("trained model {} scored {:.2}", model.id, ms));
+                (ms, DecisionSource::Model)
+            }
+            None => {
+                let mut anomaly = (0.75 * f.path_rarity + 0.25 * f.name_entropy).clamp(0.0, 1.0);
+                if trusted {
+                    anomaly *= 0.4;
+                }
+                (anomaly, DecisionSource::Fused)
+            }
+        };
+
+        // Noisy-OR fusion: the rules floor and the scorer combine toward 1.0, so a couple of strong
+        // indicators (e.g. unsigned + launched from /tmp) push past the deny threshold even when no
+        // single one is decisive. A quiet, fully-learned host stays near 0. The rules floor means
+        // the model can never talk a known-bad pattern *down* below what the rules already assert.
+        let score = (1.0 - (1.0 - rule) * (1.0 - component)).clamp(0.0, 1.0);
         let confidence = self.baseline.confidence();
         let verdict = if score >= DENY_THRESHOLD {
             Verdict::Deny
@@ -206,7 +246,7 @@ impl Brain {
             score,
             confidence,
             reasons,
-            source: DecisionSource::Fused,
+            source,
             escalate,
             pid: event.pid(),
         }
@@ -256,6 +296,27 @@ mod tests {
             brain.assess(&launch("bash", "/bin/bash", None)).verdict,
             Verdict::Allow
         );
+    }
+
+    #[test]
+    fn model_path_denies_unsigned_from_tmp_and_marks_source() {
+        let mut brain = Brain::with_defaults().with_model(LinearModel::embedded());
+        let d = brain.assess(&launch("x9f3ka", "/tmp/x9f3ka", None));
+        assert_eq!(d.verdict, Verdict::Deny);
+        assert!(d.score >= DENY_THRESHOLD, "score was {}", d.score);
+        assert_eq!(d.source, DecisionSource::Model);
+        assert!(
+            d.reasons.iter().any(|r| r.contains("trained model")),
+            "expected a model reason, got {:?}",
+            d.reasons
+        );
+    }
+
+    #[test]
+    fn model_path_allows_trusted_system_binary() {
+        let mut brain = Brain::with_defaults().with_model(LinearModel::embedded());
+        let d = brain.assess(&launch("bash", "/bin/bash", None));
+        assert_eq!(d.verdict, Verdict::Allow);
     }
 
     #[test]
