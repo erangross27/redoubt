@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use redoubt_core::{Alert, Decision, EnforcementMode, Severity, Verdict};
+use redoubt_core::{Alert, Decision, EnforcementMode, Incident, IncidentStatus, Severity, Verdict};
 use redoubt_ipc::{default_socket_path, Client, Command, Response, StatusReport};
 
 #[derive(Parser)]
@@ -41,6 +41,12 @@ enum Cmd {
     Alerts {
         /// How many to show (most recent).
         #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// List the most recent correlated incidents (the specialist write-ups).
+    Incidents {
+        /// How many to show (most recent).
+        #[arg(long, default_value_t = 10)]
         limit: usize,
     },
     /// Inspect or update the active policy.
@@ -91,6 +97,11 @@ async fn main() -> Result<()> {
         Cmd::Alerts { limit } => {
             if let Response::Alerts(a) = send(&mut client, Command::Alerts { limit }).await? {
                 print_alerts(&a);
+            }
+        }
+        Cmd::Incidents { limit } => {
+            if let Response::Incidents(i) = send(&mut client, Command::Incidents { limit }).await? {
+                print_incidents(&i);
             }
         }
         Cmd::Policy { action } => match action {
@@ -149,6 +160,7 @@ fn print_status(s: &StatusReport) {
     println!("  denies          {}", s.denies);
     println!("  escalations     {}", s.escalations);
     println!("  MITRE alerts    {}", s.alerts_raised);
+    println!("  incidents       {}", s.incidents);
     println!("  auto-kills      {}", s.auto_kills);
     println!(
         "  brain learned   {} launches (confidence {:.0}%)",
@@ -231,6 +243,30 @@ fn print_alerts(alerts: &[Alert]) {
         let pid = a.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into());
         println!("[{sev}] {mitre:<10} {}  (pid {pid})", a.title);
         println!("        · {}", a.detail);
+    }
+}
+
+fn print_incidents(incidents: &[Incident]) {
+    if incidents.is_empty() {
+        println!("(no incidents yet — correlated behaviour will appear here)");
+        return;
+    }
+    for i in incidents {
+        let status = match i.status {
+            IncidentStatus::Open => "OPEN",
+            IncidentStatus::Contained => "CONTAINED",
+            IncidentStatus::Dismissed => "DISMISSED",
+        };
+        let pid = i.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into());
+        println!(
+            "#{} [{}] score {:.2}  {} alerts  pid {}",
+            i.id, status, i.score, i.alert_count, pid
+        );
+        println!("     techniques: {}", i.techniques.join(", "));
+        println!("     {}", i.rationale);
+        for action in &i.actions {
+            println!("     ✔ {action}");
+        }
     }
 }
 

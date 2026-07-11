@@ -90,6 +90,7 @@ The daemon loads the baked-in model by default, or a `~/.redoubt/model.json` ove
 | **`redoubt-brain`** | **The star.** Feature extraction, the adaptive `HostBaseline`, the trained model, the allow/deny decision. |
 | `redoubt-train` | Offline training pipeline that regenerates the shipped, baked-in model. |
 | `redoubt-detect` | Detection depth: real `codesign` enrichment, MITRE ATT&CK rule engine, YARA (`--features yara`). |
+| `redoubt-incident` | Correlates alerts + decisions into scored **incidents** with a specialist rationale + playbook trigger. |
 | `redoubt-ipc` | The command protocol (`Command`/`Response`) + local Unix-socket client. One contract, two transports. |
 | `redoubt-respond` | The enforcing hand: guardrailed `kill` / autonomous response; quarantine / isolate next. |
 | `redoubt-sensor-poll` | Phase-0 sensor: process launches (`sysinfo`) + file changes (FSEvents), no entitlement. |

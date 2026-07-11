@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
-use redoubt_core::{Alert, Decision, Policy};
+use redoubt_core::{Alert, Decision, Incident, Policy};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -37,6 +37,8 @@ pub enum Command {
     Decisions { limit: usize },
     /// The most recent MITRE ATT&CK alerts the detection engine raised, newest last.
     Alerts { limit: usize },
+    /// The most recent correlated incidents, newest last.
+    Incidents { limit: usize },
     /// Act on a verdict: terminate a process by pid. This is the command→action path the
     /// cloud console will reuse unchanged.
     Kill { pid: i32 },
@@ -62,6 +64,8 @@ pub struct StatusReport {
     pub escalations: u64,
     /// Technique-tagged MITRE alerts raised by the detection engine.
     pub alerts_raised: u64,
+    /// Correlated incidents tracked (open + finished).
+    pub incidents: u64,
     /// Processes the brain autonomously terminated in `enforce` mode.
     pub auto_kills: u64,
     /// How many launches the adaptive baseline has folded in.
@@ -82,6 +86,7 @@ pub enum Response {
     Policy(Policy),
     Decisions(Vec<Decision>),
     Alerts(Vec<Alert>),
+    Incidents(Vec<Incident>),
     Killed { pid: i32 },
     /// Generic success for commands with no payload (e.g. `SetPolicy`).
     Ok,
@@ -187,6 +192,20 @@ mod tests {
             Response::Killed { pid: 42 },
             Response::Decisions(vec![decision]),
             Response::Alerts(vec![alert]),
+            Response::Incidents(vec![Incident {
+                id: 1,
+                first_ms: 1,
+                last_ms: 2,
+                subject: "/tmp/x".into(),
+                pid: Some(42),
+                techniques: vec!["T1204".into(), "T1553".into()],
+                alert_count: 2,
+                max_severity: redoubt_core::Severity::High,
+                score: 0.9,
+                rationale: "note".into(),
+                status: redoubt_core::IncidentStatus::Open,
+                actions: vec![],
+            }]),
             Response::Policy(Policy::default()),
         ];
         for v in &variants {
@@ -203,6 +222,7 @@ mod tests {
             Command::GetPolicy,
             Command::Decisions { limit: 5 },
             Command::Alerts { limit: 5 },
+            Command::Incidents { limit: 5 },
             Command::Kill { pid: 7 },
             Command::SetPolicy(Policy::default()),
         ];

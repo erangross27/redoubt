@@ -1,0 +1,12 @@
+[package]
+name = "redoubt-incident"
+description = "Incident correlation — folds alerts and decisions about the same subject into one scored story (the specialist write-up) and decides when a response playbook should run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+redoubt-core = { workspace = true }

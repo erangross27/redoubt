@@ -8,7 +8,8 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use redoubt_brain::Brain;
-use redoubt_core::{now_ms, Alert, Decision, Event, Policy, Verdict};
+use redoubt_core::{now_ms, Alert, Decision, Event, Incident, Policy, Verdict};
+use redoubt_incident::{Correlator, Ingest};
 use redoubt_ipc::{StatusReport, PROTOCOL_VERSION};
 use tracing::warn;
 
@@ -22,6 +23,7 @@ pub struct DaemonState {
     baseline_path: PathBuf,
     decisions: VecDeque<Decision>,
     alerts: VecDeque<Alert>,
+    correlator: Correlator,
     started_ms: u64,
     events_seen: u64,
     denies: u64,
@@ -41,6 +43,7 @@ impl DaemonState {
             baseline_path,
             decisions: VecDeque::with_capacity(RING_CAPACITY),
             alerts: VecDeque::with_capacity(ALERT_CAPACITY),
+            correlator: Correlator::new(),
             started_ms: now_ms(),
             events_seen: 0,
             denies: 0,
@@ -71,6 +74,21 @@ impl DaemonState {
     pub fn recent_alerts(&self, limit: usize) -> Vec<Alert> {
         let take = limit.min(self.alerts.len());
         self.alerts.iter().skip(self.alerts.len() - take).cloned().collect()
+    }
+
+    /// Fold an event's alerts and decision into incident correlation, returning what to do next.
+    pub fn correlate(&mut self, event: &Event, alerts: &[Alert], decision: &Decision) -> Option<Ingest> {
+        self.correlator.ingest(event, alerts, decision)
+    }
+
+    /// Record that a playbook contained an incident about `subject`.
+    pub fn mark_contained(&mut self, subject: &str, actions: Vec<String>) {
+        self.correlator.mark_contained(subject, actions);
+    }
+
+    /// The most recent `limit` incidents, oldest first.
+    pub fn recent_incidents(&self, limit: usize) -> Vec<Incident> {
+        self.correlator.recent(limit)
     }
 
     /// Run one event through the brain, record the decision, and update counters.
@@ -145,6 +163,7 @@ impl DaemonState {
             denies: self.denies,
             escalations: self.escalations,
             alerts_raised: self.alerts_raised,
+            incidents: self.correlator.count() as u64,
             auto_kills: self.auto_kills,
             baseline_total_launches: baseline.total_launches,
             baseline_confidence: baseline.confidence(),

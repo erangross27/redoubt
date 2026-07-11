@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use redoubt_brain::{Brain, HostBaseline, LinearModel};
-use redoubt_core::{Alert, Decision, Event, EventKind, Policy, Verdict};
+use redoubt_core::{Alert, Decision, EnforcementMode, Event, EventKind, Incident, Policy, Verdict};
 use redoubt_detect::DetectionEngine;
 use redoubt_ipc::{
     default_socket_path, read_msg, runtime_dir, write_msg, Command, Response,
@@ -88,10 +88,17 @@ async fn main() -> Result<()> {
             let mut st = ev_state.lock().await;
             let alerts = ev_detector.detect(&event, &st.policy());
             log_alerts(&alerts);
-            st.record_alerts(alerts);
             let decision = st.assess(&event);
             log_decision(&event, &decision);
-            // The brain acts on its own verdict — autonomous, guardrailed, free of any entitlement.
+            // Fold this event's alerts + decision into the correlated incident story, and run the
+            // response playbook if the incident just crossed the action threshold.
+            if let Some(ingest) = st.correlate(&event, &alerts, &decision) {
+                if ingest.trigger_playbook {
+                    run_playbook(&mut st, &event, &ingest.incident, self_pid);
+                }
+            }
+            st.record_alerts(alerts);
+            // The brain also acts on a single confident verdict — fast kill, guardrailed, no entitlement.
             autonomous_response(&mut st, &event, &decision, self_pid);
             st.maybe_save(SAVE_EVERY);
         }
@@ -157,6 +164,9 @@ async fn dispatch(cmd: Command, state: &Shared) -> Response {
         }
         Command::Decisions { limit } => Response::Decisions(state.lock().await.recent(limit)),
         Command::Alerts { limit } => Response::Alerts(state.lock().await.recent_alerts(limit)),
+        Command::Incidents { limit } => {
+            Response::Incidents(state.lock().await.recent_incidents(limit))
+        }
         Command::Kill { pid } => match redoubt_respond::kill_process(pid) {
             Ok(KillOutcome::Signalled) => {
                 info!(pid, "kill command executed");
@@ -191,6 +201,73 @@ fn autonomous_response(st: &mut DaemonState, event: &Event, decision: &Decision,
             debug!(%why, pid = ?decision.pid, "auto-response held back on a deny");
         }
         AutoResponse::Skip { .. } => {}
+    }
+}
+
+/// Run the response playbook for an incident that just crossed the action threshold: kill the
+/// offending process and quarantine its executable — guardrailed, and only in `Enforce` mode. In
+/// `Monitor` mode it logs the incident and the response it *would* take, but touches nothing.
+fn run_playbook(st: &mut DaemonState, event: &Event, incident: &Incident, self_pid: i32) {
+    let policy = st.policy();
+    if policy.enforcement != EnforcementMode::Enforce {
+        warn!(
+            incident = incident.id,
+            score = incident.score,
+            techniques = ?incident.techniques,
+            "INCIDENT crossed threshold — playbook WOULD run (monitor mode, no action): {}",
+            incident.rationale
+        );
+        return;
+    }
+
+    let mut actions: Vec<String> = Vec::new();
+
+    // 1) Terminate the process, if we have a pid that passes the kill guardrails.
+    if let Some(pid) = incident.pid {
+        let name = process_name(event);
+        if pid > 1 && pid != self_pid && !policy.is_protected(&name) {
+            match redoubt_respond::kill_process(pid) {
+                Ok(KillOutcome::Signalled) => actions.push(format!("killed pid {pid}")),
+                Ok(KillOutcome::AlreadyGone) => {}
+                Err(e) => warn!(pid, error = %e, "playbook kill failed"),
+            }
+        }
+    }
+
+    // 2) Quarantine the executable (quarantine_file refuses system/Apple paths itself).
+    if let EventKind::ProcessLaunched(p) = &event.kind {
+        if let Some(exe) = &p.exe {
+            match redoubt_respond::quarantine_file(exe, &quarantine_dir()) {
+                Ok(dest) => actions.push(format!("quarantined {exe} → {}", dest.display())),
+                Err(e) => info!(exe = %exe, reason = %e, "playbook did not quarantine"),
+            }
+        }
+    }
+
+    if actions.is_empty() {
+        warn!(incident = incident.id, "INCIDENT playbook triggered but no action was applicable");
+    } else {
+        warn!(
+            incident = incident.id,
+            score = incident.score,
+            ?actions,
+            "INCIDENT CONTAINED by autonomous playbook — {}",
+            incident.rationale
+        );
+    }
+    st.mark_contained(&incident.subject, actions);
+}
+
+/// The directory quarantined files are moved into.
+fn quarantine_dir() -> std::path::PathBuf {
+    runtime_dir().join("quarantine")
+}
+
+/// Best-effort process name for an event (for guardrail checks).
+fn process_name(event: &Event) -> String {
+    match &event.kind {
+        EventKind::ProcessLaunched(p) => p.name.clone(),
+        _ => String::new(),
     }
 }
 

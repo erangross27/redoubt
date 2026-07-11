@@ -118,6 +118,54 @@ pub fn kill_process(pid: i32) -> Result<KillOutcome> {
     }
 }
 
+/// Executable path prefixes that are never quarantined — moving or disabling a system binary would
+/// harm the OS far more than any payload. Mirrors the never-kill list in spirit.
+const NEVER_QUARANTINE_PREFIXES: &[&str] =
+    &["/System/", "/usr/", "/bin/", "/sbin/", "/Applications/", "/Library/Apple/"];
+
+/// Move a suspicious file into the quarantine directory and strip its executable bits, so it can no
+/// longer run but is preserved for inspection (reversible, unlike deletion).
+///
+/// Free and local — no entitlement. Refuses to touch system/Apple locations. Returns the path the
+/// file was moved to. The daemon passes `~/.redoubt/quarantine` as `quarantine_dir`.
+pub fn quarantine_file(path: &str, quarantine_dir: &std::path::Path) -> Result<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if NEVER_QUARANTINE_PREFIXES.iter().any(|p| path.starts_with(p)) {
+        bail!("refusing to quarantine a system path: {path}");
+    }
+    let src = std::path::Path::new(path);
+    if !src.exists() {
+        bail!("nothing to quarantine — {path} no longer exists");
+    }
+
+    std::fs::create_dir_all(quarantine_dir)?;
+    // Derive a collision-resistant destination name from the file name plus its inode, so two
+    // different payloads with the same basename don't clobber each other.
+    let base = src.file_name().and_then(|s| s.to_str()).unwrap_or("payload");
+    let ino = std::fs::metadata(src).map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        m.ino()
+    })?;
+    let dest = quarantine_dir.join(format!("{base}.{ino}.quarantined"));
+
+    // Strip exec bits first (so it's inert even if the move is observed mid-flight), then move.
+    if let Ok(meta) = std::fs::metadata(src) {
+        let mut perms = meta.permissions();
+        perms.set_mode(perms.mode() & !0o111);
+        let _ = std::fs::set_permissions(src, perms);
+    }
+    std::fs::rename(src, &dest)
+        .or_else(|_| {
+            // rename fails across filesystems — fall back to copy + remove.
+            std::fs::copy(src, &dest).and_then(|_| std::fs::remove_file(src))?;
+            Ok::<(), std::io::Error>(())
+        })
+        .map_err(|e| anyhow::anyhow!("failed to quarantine {path}: {e}"))?;
+
+    Ok(dest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +237,36 @@ mod tests {
         let (d, e) = deny(4242, "evil", "/tmp/evil", 0.82); // deny, but below 0.90 auto-kill gate
         let r = evaluate_auto_response(&d, &e, &enforce_policy(), 999);
         assert!(matches!(r, AutoResponse::Skip { .. }));
+    }
+
+    #[test]
+    fn quarantine_moves_and_disables_a_file() {
+        let dir = std::env::temp_dir().join(format!("redoubt-quar-test-{}", std::process::id()));
+        let payload = dir.join("payload");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&payload, b"#!/bin/sh\necho evil").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&payload, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let qdir = dir.join("quarantine");
+        let dest = quarantine_file(payload.to_str().unwrap(), &qdir).unwrap();
+
+        assert!(!payload.exists(), "original should be gone");
+        assert!(dest.exists(), "quarantined copy should exist");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0, "exec bits should be stripped");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn refuses_to_quarantine_system_paths() {
+        let qdir = std::env::temp_dir().join("redoubt-quar-never");
+        assert!(quarantine_file("/bin/ls", &qdir).is_err());
+        assert!(quarantine_file("/usr/bin/whoami", &qdir).is_err());
     }
 
     #[test]

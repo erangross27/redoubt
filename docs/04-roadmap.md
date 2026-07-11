@@ -58,11 +58,20 @@ backend if linear capacity runs out, and poisoning-hardened online adaptation.
 - Optional `tract`/ONNX backend behind the same `score` call if linear capacity runs out.
 - Still ahead: low-confidence bootstrap discounting and per-path decay caps.
 
-## Phase 3 — Response + incident correlation — v0.4
+## Phase 3 — Response + incident correlation — v0.4 ✅ (free — no entitlement)
 
-- Actions: quarantine file, network isolate (Network Extension / pf), alert — beyond kill.
-- Fold events into scored **incidents** with a human-readable rationale and guardrailed
-  auto-response playbooks.
+- ✅ `redoubt-incident`: folds alerts + brain decisions about the same subject into one scored
+  **incident** with a distinct MITRE technique set and a plain-language **rationale** (the analyst's
+  write-up). The brain's verdict is the dominant score driver; stacked techniques push borderline
+  cases over. Exposed via `redoubtctl incidents` + a status counter.
+- ✅ `redoubt-respond::quarantine_file`: moves a suspicious binary to `~/.redoubt/quarantine` and
+  strips its exec bits (reversible, refuses system/Apple paths). Beyond kill.
+- ✅ Guardrailed **auto-response playbook**: when an incident crosses the action threshold in
+  enforce mode, redoubtd kills the process and quarantines the executable — same guardrails as any
+  autonomous action. Verified live: a 3-technique `/tmp` dropper is scored 1.00, killed, and
+  quarantined, with a written rationale.
+- Deferred (needs privilege/entitlement): per-process network isolation (Network Extension / `pf`)
+  — the LaunchAgent runs unprivileged, so true network isolation waits on Phase 1/root.
 
 ## Phase 4 — Cloud command & control — v0.5 → v1.0
 

@@ -147,6 +147,47 @@ pub enum Verdict {
     Deny,
 }
 
+/// Where an incident stands in its lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IncidentStatus {
+    /// Active — still accumulating evidence, not yet acted on.
+    #[default]
+    Open,
+    /// A response playbook ran (killed / quarantined).
+    Contained,
+    /// Judged benign / acknowledged; no action.
+    Dismissed,
+}
+
+/// A correlated incident — the "specialist write-up". Individual alerts and decisions are folded by
+/// the subject they concern (an executable, or a persistence artifact) into one story with a
+/// combined score, the set of MITRE techniques observed, a human-readable rationale, and a record
+/// of what was done. This is the unit a responder acts on and the Tier-2 strategist reasons over.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Incident {
+    pub id: u64,
+    pub first_ms: u64,
+    pub last_ms: u64,
+    /// The subject the incident is about — an executable path or a persistence artifact path.
+    pub subject: String,
+    /// The most recent pid observed for the subject, so a responder can act.
+    pub pid: Option<i32>,
+    /// Distinct MITRE technique ids seen, sorted.
+    pub techniques: Vec<String>,
+    /// How many alerts have folded into this incident.
+    pub alert_count: u32,
+    /// The highest single-alert severity seen.
+    pub max_severity: Severity,
+    /// 0..1 incident-level score — rises as techniques stack and the brain's verdicts harden.
+    pub score: f32,
+    /// The analyst's note: a plain-language explanation of the correlated behaviour.
+    pub rationale: String,
+    pub status: IncidentStatus,
+    /// Response actions taken, e.g. "killed pid 42", "quarantined /tmp/x".
+    pub actions: Vec<String>,
+}
+
 /// How the brain is allowed to act on its own verdicts.
 ///
 /// Phase 0 has no Endpoint Security `AUTH` path, so it cannot *block* an exec before it happens.
