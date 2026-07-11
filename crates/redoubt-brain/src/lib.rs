@@ -485,6 +485,20 @@ mod tests {
         e
     }
 
+    /// A path inside a directory the *default policy for the running OS* treats as a suspicious
+    /// staging area, so `from_suspicious_dir` fires on macOS, Linux and Windows alike. The dirs
+    /// differ per OS (`/tmp` on Unix, `%USERPROFILE%\Downloads` on Windows), so a hardcoded
+    /// `/tmp/...` path silently scores 0 on Windows — this keeps the test honest everywhere.
+    fn suspicious_exe(name: &str) -> String {
+        let dir = Policy::default()
+            .suspicious_dirs
+            .into_iter()
+            .next()
+            .expect("default policy always lists at least one suspicious dir");
+        let sep = if dir.contains('\\') { '\\' } else { '/' };
+        format!("{dir}{sep}{name}")
+    }
+
     /// A stealthy probe: unsigned, in an *ordinary* directory, plainly named, and unique per `i`
     /// (polymorphic — a different path every attempt). Individually it scores under the deny line.
     fn stealth_probe(i: u32, ts_ms: u64) -> Event {
@@ -504,7 +518,7 @@ mod tests {
     #[test]
     fn denies_unsigned_binary_from_tmp() {
         let mut brain = Brain::with_defaults();
-        let d = brain.assess(&launch("x", "/tmp/x", None));
+        let d = brain.assess(&launch("x", &suspicious_exe("x"), None));
         assert_eq!(d.verdict, Verdict::Deny);
         assert!(d.score >= DENY_THRESHOLD, "score was {}", d.score);
     }
@@ -532,7 +546,7 @@ mod tests {
     #[test]
     fn model_path_denies_unsigned_from_tmp_and_marks_source() {
         let mut brain = Brain::with_defaults().with_model(LinearModel::embedded());
-        let d = brain.assess(&launch("x9f3ka", "/tmp/x9f3ka", None));
+        let d = brain.assess(&launch("x9f3ka", &suspicious_exe("x9f3ka"), None));
         assert_eq!(d.verdict, Verdict::Deny);
         assert!(d.score >= DENY_THRESHOLD, "score was {}", d.score);
         assert_eq!(d.source, DecisionSource::Model);
@@ -586,11 +600,12 @@ mod tests {
     fn poisoning_cannot_normalize_a_flagged_binary() {
         let mut brain = Brain::with_defaults().with_model(LinearModel::embedded());
         let mut last = None;
-        // 200 launches of the same unsigned /tmp payload, spaced past the cooldown (so learning is
-        // *not* the thing stopping it) — the trust weighting keeps each contribution negligible.
+        // 200 launches of the same unsigned staging-dir payload, spaced past the cooldown (so
+        // learning is *not* the thing stopping it) — trust weighting keeps each contribution tiny.
+        let exe = suspicious_exe("x9f3ka");
         for i in 0..200 {
             let ts = i * (LEARN_COOLDOWN_MS + 1);
-            last = Some(brain.assess(&launch_at("x9f3ka", "/tmp/x9f3ka", ts)));
+            last = Some(brain.assess(&launch_at("x9f3ka", &exe, ts)));
         }
         let d = last.unwrap();
         assert_eq!(d.verdict, Verdict::Deny, "flagged binary was normalized (score {})", d.score);
