@@ -1,0 +1,91 @@
+# Checkpoint — Redoubt Reasoner build
+
+> **Living state file. Read this first when resuming in a new conversation.** Update it as each stage
+> lands (check the boxes, append to the decisions log, bump the status line). Design lives in
+> [`09-ondevice-model.md`](09-ondevice-model.md).
+
+**Status:** Stage 0 complete (design + checkpoint written). Starting Stage 1 (corpus).
+**Last updated:** 2026-07-11.
+**Goal:** a from-scratch, on-device, tiny transformer that reasons over security incidents; ships in
+the binary; never a cloud/pretrained/open-source model. See the design doc for full scope + honesty.
+
+## How to resume (new conversation)
+
+1. Read [`09-ondevice-model.md`](09-ondevice-model.md) (design) and this file (state).
+2. Find the first unchecked box below — that's the next task.
+3. `cargo build --workspace && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings`
+   must stay green after every stage (CI enforces it on macOS/Linux/Windows).
+4. Keep the runtime free of ML-framework deps: training tooling stays in an optional crate/feature.
+
+## Stage checklist
+
+### Stage 0 — Design & checkpoint
+- [x] Write design doc `docs/09-ondevice-model.md`
+- [x] Write this checkpoint file
+- [ ] Wire both into the doc index (README + docs list) and add a memory pointer
+- [ ] Commit as a clean checkpoint
+
+### Stage 1 — Corpus (`redoubt-corpus`, pure Rust)
+- [ ] Create crate + register in workspace `Cargo.toml`
+- [ ] Serialization: `Incident -> context string`, `StrategicAssessment -> target string` (the DSL)
+- [ ] Enumerate technique-combination × severity × score × alert-count space
+- [ ] Label each via `redoubt_strategist::Strategist::assess()` (self-distillation)
+- [ ] Emit `crates/redoubt-reason/data/dataset.jsonl` + print stats + samples
+- [ ] Tests: round-trip serialize/parse; dataset non-empty; every target parses back to valid fields
+- [ ] Commit
+
+### Stage 2 — Tokenizer (`redoubt-reason::tokenizer`)
+- [ ] Build word-level vocab from the corpus → `data/vocab.json`
+- [ ] `encode(&str) -> Vec<u32>` / `decode(&[u32]) -> String`, round-trip tested
+- [ ] Special tokens: `<pad> <bos> <eos> INC ASSESS |` + field/technique/action/bucket tokens
+- [ ] Commit
+
+### Stage 3 — Model architecture (`redoubt-reason::model`)
+- [ ] Config struct (n_layer, n_head, d_model, block_size, vocab_size)
+- [ ] Weight container (embeddings, per-block attn/mlp/ln, final ln) — plain structs
+- [ ] Pure-Rust forward pass (matmul, softmax, layernorm, gelu, causal mask) — no framework
+- [ ] Unit tests: shapes, causal masking, deterministic output for fixed weights
+- [ ] Commit
+
+### Stage 4 — Training (offline, optional crate/feature)
+- [ ] Decide framework (candle leading — CONSULT USER if hand-written)  ← open decision
+- [ ] Trainer: load dataset+vocab, random init, next-token CE, AdamW, cosine LR
+- [ ] Train on the Mac; log loss/accuracy; hold-out eval vs. heuristic labels
+- [ ] Export weights → `redoubt-reason/models/reasoner.bin` + `reasoner.json`
+- [ ] Commit weights + a training report
+
+### Stage 5 — Inference + integration (`redoubt-reason` runtime)
+- [ ] `include_bytes!` the weights; load into the model container
+- [ ] Greedy/constrained decoding (mask to grammar-legal tokens per position)
+- [ ] `Reasoner::assess(&Incident) -> StrategicAssessment` (fields from model, narrative templated)
+- [ ] Wire into `redoubt-strategist` with heuristic as floor/fallback; feature-flag or auto-detect
+- [ ] End-to-end test: incident → reasoner → valid assessment; parity/better vs. heuristic on hold-out
+- [ ] Update README/status; commit
+
+## Crate map
+
+| Crate | Role | Runtime? | ML dep? |
+| --- | --- | --- | --- |
+| `redoubt-corpus` | Stage 1 dataset generation (binary) | no (dev tool) | no |
+| `redoubt-reason` | tokenizer + model + pure-Rust inference + baked weights | **yes** | **no** |
+| `redoubt-reason-train` *(or feature)* | Stage 4 training | no (offline) | yes (candle/…) |
+
+Artifacts live under `crates/redoubt-reason/{data,models}/`.
+
+## Decisions log
+
+- 2026-07-11 — User chose **from-scratch weights, no pretrained/open-source model**, accepting a
+  narrow (non-chatbot) triage model. Purist ownership over general capability.
+- 2026-07-11 — Design: decoder-only transformer, self-distill from heuristic strategist, hand-written
+  Rust inference, weights baked in, Tier-2 only, heuristic kept as floor.
+- OPEN — training framework (Stage 4): candle leading; user wants a heads-up before any hand-written-
+  autograd route.
+
+## Commands
+
+```sh
+cargo run -p redoubt-corpus                 # (Stage 1) regenerate the dataset
+cargo run -p redoubt-reason-train           # (Stage 4) train + export weights   [when it exists]
+cargo test  --workspace                     # keep green every stage
+cargo clippy --workspace --all-targets -- -D warnings
+```

@@ -230,6 +230,7 @@ Planned: `redoubt-sensor-esf` (real-time Endpoint Security — needs the $100 Ap
 | [`06-macos-esf-notes.md`](docs/06-macos-esf-notes.md) | Entitlement, signing, SIP dev mode. |
 | [`07-local-install.md`](docs/07-local-install.md) | **Run it free on your Mac** (monitor vs. enforce). |
 | [`08-packaging.md`](docs/08-packaging.md) | **Install on macOS, Linux, or Windows 11**; the release/CI build pipeline. |
+| [`09-ondevice-model.md`](docs/09-ondevice-model.md) | **The Redoubt Reasoner** — a from-scratch, on-device reasoning model we train ourselves ([build checkpoint](docs/09-ondevice-model-checkpoint.md)). |
 
 ---
 
