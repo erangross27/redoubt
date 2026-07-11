@@ -237,7 +237,7 @@ cargo run -p redoubt-redteam            # an attacker agent runs 7 campaigns (in
 | `redoubt-redteam` | Agent-vs-agent proving ground: an autonomous attacker vs. three defenders across 7 campaigns. |
 | `redoubt-cloud` | Outbound connector — same `Command`/`Response` protocol to a remote control plane (TCP, or TLS via `--features tls`). |
 | `redoubt-ipc` | The command protocol (`Command`/`Response`) + local client. One contract, two transports. |
-| `redoubt-respond` | The autonomous hand: guardrailed `kill` / response; quarantine / isolate next. |
+| `redoubt-respond` | The autonomous hand: guardrailed `kill` + file quarantine (moves the binary aside, strips exec bits); network isolation next. |
 | `redoubt-sensor-poll` | Phase-0 sensor: process launches (`sysinfo`) + file changes (FSEvents), no entitlement. |
 | `redoubt-daemon` | `redoubtd` — wires sensor → detect → deception → decide → correlate → act → socket. |
 | `redoubtctl` | The local CLI controller. |
