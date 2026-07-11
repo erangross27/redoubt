@@ -44,6 +44,46 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
+/// Real credential directories an autonomous attacker enumerates first, with a **non-colliding**
+/// bait filename to drop beside whatever real secrets live there: `(subdir under $HOME, filename,
+/// kind, contents)`. The names are plausible leftovers/backups (`credentials.backup`, `id_rsa_old`)
+/// so a scraper grabbing "every credential-looking file" takes the bait, but they never shadow the
+/// real file the tool actually reads — so nothing legitimate is affected. We only plant where the
+/// directory **already exists** (the user really uses that tool, and it's exactly where an attacker
+/// finds real loot to hide bait among) and **never overwrite** an existing file.
+const CRED_BAIT: &[(&str, &str, &str, &str)] = &[
+    (
+        ".aws",
+        "credentials.backup",
+        "AWS credentials (backup)",
+        "[default]\naws_access_key_id = AKIAJQ7EXAMPLEBACKUP\naws_secret_access_key = kX9/decoyDoNotUse+bPxRfiCYzEXAMPLEbak\n",
+    ),
+    (
+        ".ssh",
+        "id_rsa_old",
+        "SSH private key (rotated-out)",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA(redoubt-decoy-do-not-use)OLDKEY\n-----END OPENSSH PRIVATE KEY-----\n",
+    ),
+    (
+        ".kube",
+        "config.bak",
+        "Kubernetes cluster config",
+        "apiVersion: v1\nkind: Config\nusers:\n- name: prod\n  user:\n    token: rdbt-decoy-kube-0000000000\n",
+    ),
+    (
+        ".docker",
+        "config.json.bak",
+        "Docker registry credentials",
+        "{\"auths\":{\"registry.internal\":{\"auth\":\"cmRidC1kZWNveTpkby1ub3QtdXNl\"}}}\n",
+    ),
+    (
+        ".config/gcloud",
+        "credentials.db.backup",
+        "GCP credentials",
+        "{\"client_id\":\"rdbt-decoy.apps.googleusercontent.com\",\"refresh_token\":\"1//decoy-do-not-use\"}\n",
+    ),
+];
+
 /// The decoy files to plant: (filename, kind, contents). Contents are obviously-fake but plausibly
 /// shaped, so an automated scraper treats them as real loot.
 const DECOYS: &[(&str, &str, &str)] = &[
@@ -74,6 +114,36 @@ pub struct Deception {
     dir: PathBuf,
     tokens: Vec<Honeytoken>,
     index: HashSet<String>,
+    /// Real credential directories (`~/.aws`, `~/.ssh`, …) we planted bait into and must add to the
+    /// file watcher, on top of the primary decoy dir.
+    extra_watch: Vec<PathBuf>,
+}
+
+/// Write one bait file and register it as a honeytoken. When `clobber` is false an existing file is
+/// left untouched (we must never destroy a real credential) and `Ok(None)` is returned. On Unix the
+/// file is made read-only so a casual/scripted change is even less likely to be legitimate.
+fn plant_one(
+    path: &Path,
+    kind: &'static str,
+    body: &str,
+    clobber: bool,
+) -> io::Result<Option<Honeytoken>> {
+    if !clobber && path.exists() {
+        return Ok(None);
+    }
+    std::fs::write(path, body)?;
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = meta.permissions();
+        perms.set_mode(0o400);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+    Ok(Some(Honeytoken {
+        path: path.display().to_string(),
+        kind,
+        planted_hash: hash_bytes(body.as_bytes()),
+    }))
 }
 
 impl Deception {
@@ -96,22 +166,11 @@ impl Deception {
 
         for (name, kind, body) in DECOYS {
             let path = dir.join(name);
-            std::fs::write(&path, body)?;
-            // Make them read-only so a casual/scripted change is even less likely to be legitimate,
-            // and mark exec off. (An attacker can still chmod; that too is a change we'd see.)
-            if let Ok(meta) = std::fs::metadata(&path) {
-                let mut perms = meta.permissions();
-                use std::os::unix::fs::PermissionsExt;
-                perms.set_mode(0o400);
-                let _ = std::fs::set_permissions(&path, perms);
+            // Decoys are ours: overwrite so the canary starts from a known-good baseline.
+            if let Some(token) = plant_one(&path, kind, body, true)? {
+                index.insert(token.path.clone());
+                tokens.push(token);
             }
-            let path_str = path.display().to_string();
-            index.insert(path_str.clone());
-            tokens.push(Honeytoken {
-                path: path_str,
-                kind,
-                planted_hash: hash_bytes(body.as_bytes()),
-            });
         }
 
         info!(count = tokens.len(), dir = %dir.display(), "planted honeytokens");
@@ -119,12 +178,55 @@ impl Deception {
             dir: dir.to_path_buf(),
             tokens,
             index,
+            extra_watch: Vec::new(),
         })
     }
 
-    /// The directory to add to the sensor's watch list.
+    /// Plant bait in the **real** credential directories under `home` that already exist (`~/.aws`,
+    /// `~/.ssh`, `~/.kube`, …), using non-colliding filenames so a real secret is never touched.
+    /// Each bait sits beside genuine loot, so an autonomous attacker enumerating credentials cannot
+    /// tell which file is the tripwire. Returns how many bait files were planted. Idempotent and
+    /// safe: a directory that does not exist is skipped, and an existing file is never overwritten.
+    pub fn bait_real_credential_paths(&mut self, home: &Path) -> usize {
+        let mut planted = 0;
+        for (subdir, name, kind, body) in CRED_BAIT {
+            let parent = home.join(subdir);
+            if !parent.is_dir() {
+                continue; // only bait tools the user actually uses; never create the dir ourselves
+            }
+            // Canonicalize the parent so the stored path matches realpath-resolved watcher events.
+            let parent = std::fs::canonicalize(&parent).unwrap_or(parent);
+            let path = parent.join(name);
+            match plant_one(&path, kind, body, false) {
+                Ok(Some(token)) => {
+                    self.index.insert(token.path.clone());
+                    self.tokens.push(token);
+                    if !self.extra_watch.contains(&parent) {
+                        self.extra_watch.push(parent);
+                    }
+                    planted += 1;
+                }
+                Ok(None) => {} // file already there — leave the user's data alone
+                Err(e) => info!(path = %path.display(), error = %e, "could not plant credential bait"),
+            }
+        }
+        if planted > 0 {
+            info!(planted, "planted credential-path honeytokens in real secret locations");
+        }
+        planted
+    }
+
+    /// The primary decoy directory to add to the sensor's watch list.
     pub fn watch_dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Every directory the sensor must watch to catch a tripped honeytoken — the primary decoy dir
+    /// plus each real credential directory bait was planted into.
+    pub fn watch_dirs(&self) -> Vec<String> {
+        let mut dirs = vec![self.dir.display().to_string()];
+        dirs.extend(self.extra_watch.iter().map(|p| p.display().to_string()));
+        dirs
     }
 
     /// All planted honeytokens.
@@ -221,6 +323,60 @@ mod tests {
         assert_eq!(alert.mitre.as_deref(), Some("T1552"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn baits_existing_credential_dirs_without_clobbering() {
+        let home = tempdir("home");
+        // The user really uses AWS: ~/.aws exists and holds a real credentials file.
+        let aws = home.join(".aws");
+        std::fs::create_dir_all(&aws).unwrap();
+        let real = aws.join("credentials");
+        std::fs::write(&real, b"REAL-USER-SECRET").unwrap();
+        // The user does NOT use kube: ~/.kube does not exist.
+
+        let mut decep = Deception::plant(&tempdir("decoy")).unwrap();
+        let planted = decep.bait_real_credential_paths(&home);
+
+        // Bait landed in the existing ~/.aws, but not in the absent ~/.kube.
+        assert!(planted >= 1, "should bait the existing ~/.aws");
+        let canon_aws = std::fs::canonicalize(&aws).unwrap();
+        let bait = canon_aws.join("credentials.backup");
+        assert!(bait.exists(), "bait credentials.backup should exist in ~/.aws");
+        assert!(!home.join(".kube/config.bak").exists(), "must not create ~/.kube");
+
+        // The user's real credentials file is untouched.
+        assert_eq!(std::fs::read(&real).unwrap(), b"REAL-USER-SECRET");
+
+        // The bait dir is in the watch set, and tampering the bait trips a critical T1552.
+        assert!(decep
+            .watch_dirs()
+            .iter()
+            .any(|d| d == &canon_aws.display().to_string()));
+        tamper(&bait.display().to_string(), b"exfiltrated");
+        let ev = Event::new(EventKind::FileModified {
+            path: bait.display().to_string(),
+        });
+        let alert = decep.inspect(&ev).expect("tampered credential bait must trip");
+        assert_eq!(alert.mitre.as_deref(), Some("T1552"));
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn never_overwrites_a_preexisting_bait_file() {
+        let home = tempdir("home-noclobber");
+        let ssh = home.join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        // Something already occupies the bait name — we must leave it exactly as-is.
+        let occupied = ssh.join("id_rsa_old");
+        std::fs::write(&occupied, b"PRE-EXISTING").unwrap();
+
+        let mut decep = Deception::plant(&tempdir("decoy2")).unwrap();
+        decep.bait_real_credential_paths(&home);
+
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"PRE-EXISTING");
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]

@@ -16,6 +16,7 @@ use redoubt_core::{
     now_ms, Alert, Decision, EnforcementMode, Event, EventKind, Incident, Policy, Verdict,
 };
 use redoubt_selfdefense::{RansomwareCanary, SelfDefense};
+use redoubt_hunt::{BeaconScan, PersistenceSweep};
 use redoubt_detect::DetectionEngine;
 use redoubt_ipc::{
     default_socket_path, read_msg, runtime_dir, write_msg, Command, Response,
@@ -33,6 +34,9 @@ const SAVE_EVERY: u64 = 25;
 
 /// How often the self-defense heartbeat re-verifies Redoubt's own critical files.
 const SELF_CHECK_SECS: u64 = 15;
+
+/// How often the proactive hunts (dormant persistence + outbound beacons) re-sweep the host.
+const HUNT_INTERVAL_SECS: u64 = 600;
 
 /// Resolve once a SIGTERM arrives (how `launchctl` stops a service). On a platform without unix
 /// signals this future never completes, which is fine — Ctrl-C still drives shutdown.
@@ -98,12 +102,21 @@ async fn main() -> Result<()> {
         }
     };
     // Active deception: plant honeytokens BEFORE the sensor starts watching (so our own creation
-    // writes are not mistaken for tampering), and add their directory to the watch set.
-    let deception = Arc::new(redoubt_deception::Deception::plant(&runtime.join("decoys")).ok());
-    if let Some(d) = deception.as_ref() {
-        policy.watch_dirs.push(d.watch_dir().display().to_string());
+    // writes are not mistaken for tampering), and add their directories to the watch set. Beyond the
+    // controlled decoy dir, drop non-colliding bait into the *real* credential locations an
+    // autonomous attacker enumerates first (~/.aws, ~/.ssh, …) — only where they already exist, and
+    // never overwriting a real file — so bait sits among genuine loot.
+    let mut deception = redoubt_deception::Deception::plant(&runtime.join("decoys")).ok();
+    if let Some(d) = deception.as_mut() {
+        if let Ok(home) = std::env::var("HOME") {
+            d.bait_real_credential_paths(std::path::Path::new(&home));
+        }
+        for dir in d.watch_dirs() {
+            policy.watch_dirs.push(dir);
+        }
         info!(decoys = d.tokens().len(), "honeytokens armed");
     }
+    let deception = Arc::new(deception);
 
     // Protect the protector: fingerprint our own binary + LaunchAgent so we notice an attacker
     // trying to disable us, and detect a force-kill restart via the run sentinel.
@@ -192,6 +205,38 @@ async fn main() -> Result<()> {
         }
     });
 
+    // Proactive hunts: sweep the persistence surfaces and outbound connections at startup and on a
+    // slow timer. These catch a foothold established *before* Redoubt was installed (a LaunchAgent
+    // re-running a payload, a beacon already phoning home) — dormant state the live event stream
+    // never observes because nothing new launches. Blocking work (filesystem + `lsof`) runs off the
+    // async runtime.
+    let hunt_state = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(HUNT_INTERVAL_SECS));
+        loop {
+            tick.tick().await; // fires immediately → an initial sweep the moment we start
+            let alerts = tokio::task::spawn_blocking(|| {
+                let mut a = PersistenceSweep::for_this_host().scan(now_ms());
+                a.extend(BeaconScan::new().scan(now_ms()));
+                a
+            })
+            .await
+            .unwrap_or_default();
+            if !alerts.is_empty() {
+                for a in &alerts {
+                    warn!(
+                        rule = %a.rule_id,
+                        mitre = a.mitre.as_deref().unwrap_or("-"),
+                        severity = ?a.severity,
+                        "HUNT: {}",
+                        a.detail
+                    );
+                }
+                hunt_state.lock().await.record_alerts(alerts);
+            }
+        }
+    });
+
     // Optional outbound cloud control plane. When REDOUBT_CLOUD_ENDPOINT is set, dial out and let
     // the cloud drive the *same* command dispatch the local socket uses — the web console becomes a
     // second controller with no new engine code. The endpoint never listens inbound.
@@ -233,7 +278,12 @@ async fn main() -> Result<()> {
     state.lock().await.save();
     let _ = std::fs::remove_file(&socket_path);
     info!("redoubtd stopped");
-    Ok(())
+    // Everything persistent is flushed and the run sentinel cleared, so this is a *clean* stop.
+    // Exit promptly rather than returning: the FSEvents file-watcher lives in a blocking task parked
+    // on its OS event channel and never wakes, so letting the tokio runtime drop would block
+    // teardown on it — and a service manager (launchd/systemd) SIGTERM must yield a fast exit or it
+    // escalates to SIGKILL (which our own self-defense would then read as a force-kill).
+    std::process::exit(0);
 }
 
 /// Accept controller connections forever, one task per connection.

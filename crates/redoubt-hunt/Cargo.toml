@@ -1,0 +1,14 @@
+[package]
+name = "redoubt-hunt"
+description = "Proactive threat hunting: sweep the OS persistence surfaces for footholds planted before Redoubt was installed, and poll for suspicious outbound beacons (coarse C2/exfil). No entitlement required."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+redoubt-core = { workspace = true }
+tracing = { workspace = true }
+plist = "1"
