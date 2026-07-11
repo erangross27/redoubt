@@ -4,6 +4,8 @@
 
 **An autonomous, on-device endpoint defender — built for a world where the attacker is also an agent.**
 
+**[redoubt website ↗](https://erangross27.github.io/redoubt/)** · **[Download v0.1.0 ↗](https://github.com/erangross27/redoubt/releases/latest)**
+
 [![CI](https://github.com/erangross27/redoubt/actions/workflows/ci.yml/badge.svg)](https://github.com/erangross27/redoubt/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%2011-informational)

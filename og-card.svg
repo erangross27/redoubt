@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="ui-monospace, 'SF Mono', Menlo, monospace">
+  <defs>
+    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f0b24a" stop-opacity="0.16"/>
+      <stop offset="0.6" stop-color="#f0b24a" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="34" height="34" patternUnits="userSpaceOnUse">
+      <path d="M34 0H0V34" fill="none" stroke="#1a1f27" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="score" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f0b24a"/>
+      <stop offset="1" stop-color="#e46a4a"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="630" fill="#0c0f14"/>
+  <rect width="1200" height="630" fill="url(#grid)" opacity="0.5"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+
+  <!-- brand mark -->
+  <g transform="translate(80,86)">
+    <rect x="2" y="2" width="30" height="30" rx="3" fill="none" stroke="#f0b24a" stroke-width="2.5" transform="rotate(45 17 17)"/>
+    <rect x="10" y="10" width="14" height="14" rx="2" fill="none" stroke="#f0b24a" stroke-width="2.5" opacity="0.5" transform="rotate(45 17 17)"/>
+    <text x="52" y="26" fill="#e7eaef" font-size="26" font-weight="700" letter-spacing="3">REDOUBT</text>
+  </g>
+
+  <text x="80" y="250" fill="#f0b24a" font-size="20" letter-spacing="6">ON-DEVICE · AUTONOMOUS · NO CLOUD</text>
+
+  <text font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-weight="800" letter-spacing="-2">
+    <tspan x="78" y="340" font-size="72" fill="#e7eaef">The attacker is an agent now.</tspan>
+    <tspan x="78" y="418" font-size="72" fill="#9aa4b2">So is the defense.</tspan>
+  </text>
+
+  <text x="80" y="486" font-family="system-ui, -apple-system, sans-serif" font-size="25" fill="#9aa4b2">An endpoint defender that decides and acts on its own — fully on-device.</text>
+
+  <!-- verdict chip -->
+  <g transform="translate(80,528)">
+    <rect x="0" y="0" width="240" height="48" rx="5" fill="#12161d" stroke="#232a33"/>
+    <text x="20" y="31" font-size="20" font-weight="700" fill="#e46a4a">[ STOP ]</text>
+    <text x="132" y="31" font-size="20" fill="#f5c065">0.94</text>
+    <rect x="20" y="38" width="200" height="4" rx="2" fill="#1a2129"/>
+    <rect x="20" y="38" width="188" height="4" rx="2" fill="url(#score)"/>
+  </g>
+
+  <text x="1120" y="600" text-anchor="end" font-size="18" fill="#626d7c">Rust · MIT · open source</text>
+</svg>

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://erangross27.github.io/redoubt/sitemap.xml
