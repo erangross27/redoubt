@@ -4,8 +4,86 @@
 //! because this is the sharp edge of the system — the code that *acts* on a verdict. Keeping it
 //! small and auditable matters, and it gives quarantine / network-isolation (Phase 3) a natural
 //! home to grow into behind the same interface.
+//!
+//! [`evaluate_auto_response`] is the guardrail between a verdict and that sharp edge: it decides
+//! whether the brain is *allowed* to autonomously kill on its own `Deny`. This is what makes
+//! Redoubt an actual defender (not just an advisor) on a machine with no Apple entitlement — but
+//! auto-killing the wrong process is far worse than missing one, so the guardrails are strict and
+//! the default mode is monitor-only.
 
 use anyhow::{bail, Result};
+use redoubt_core::{Decision, EnforcementMode, Event, EventKind, Policy, Verdict};
+
+/// Executable path prefixes that are never auto-killed, even on a `Deny`. Terminating a signed
+/// system binary on a false positive is exactly the kind of self-inflicted damage that would make
+/// an autonomous defender worse than none.
+const NEVER_KILL_PREFIXES: &[&str] = &["/System/", "/usr/lib/", "/sbin/", "/usr/sbin/"];
+
+/// The result of deciding whether to autonomously act on a verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoResponse {
+    /// Guardrails passed: terminate this pid. `reason` explains why acting was justified.
+    Kill { pid: i32, reason: String },
+    /// Do not act. `why` records which gate or guardrail stopped it (for the audit log).
+    Skip { why: String },
+}
+
+/// Decide whether the brain may autonomously kill the process an event concerns.
+///
+/// Every gate is fail-safe: anything unclear resolves to [`AutoResponse::Skip`]. `self_pid` is the
+/// daemon's own pid, which must never be a target. The order matters — cheap policy gates first,
+/// then the identity/critical-process guardrails.
+pub fn evaluate_auto_response(
+    decision: &Decision,
+    event: &Event,
+    policy: &Policy,
+    self_pid: i32,
+) -> AutoResponse {
+    let skip = |why: &str| AutoResponse::Skip { why: why.to_string() };
+
+    // --- Policy gates ---
+    if policy.enforcement != EnforcementMode::Enforce {
+        return skip("monitor mode — not enforcing");
+    }
+    if decision.verdict != Verdict::Deny {
+        return skip("verdict is not deny");
+    }
+    if decision.score < policy.auto_response_min_score {
+        return skip("score below auto-response threshold");
+    }
+
+    // --- Target identification ---
+    let proc = match &event.kind {
+        EventKind::ProcessLaunched(p) => p,
+        _ => return skip("event has no process to act on"),
+    };
+    let pid = proc.pid;
+    let exe = proc.exe.clone().unwrap_or_default();
+
+    // --- Safety guardrails ---
+    if pid <= 1 {
+        return skip("refusing to target a reserved pid");
+    }
+    if pid == self_pid {
+        return skip("refusing to target redoubtd itself");
+    }
+    if policy.is_protected(&proc.name) {
+        return skip("process is on the protected list");
+    }
+    if NEVER_KILL_PREFIXES.iter().any(|p| exe.starts_with(p)) {
+        return skip("executable is a protected system path");
+    }
+
+    AutoResponse::Kill {
+        pid,
+        reason: format!(
+            "autonomous response: score {:.2} ≥ {:.2} on a denied launch of {}",
+            decision.score,
+            policy.auto_response_min_score,
+            if exe.is_empty() { &proc.name } else { &exe }
+        ),
+    }
+}
 
 /// The outcome of terminating a process, so callers can report precisely what happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +121,7 @@ pub fn kill_process(pid: i32) -> Result<KillOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use redoubt_core::{now_ms, DecisionSource, ProcessInfo};
 
     #[test]
     fn refuses_unsafe_pids() {
@@ -56,5 +135,71 @@ mod tests {
         // A pid we are essentially certain is not live.
         let outcome = kill_process(2_000_000_000).unwrap();
         assert_eq!(outcome, KillOutcome::AlreadyGone);
+    }
+
+    fn deny(pid: i32, name: &str, exe: &str, score: f32) -> (Decision, Event) {
+        let decision = Decision {
+            ts_ms: now_ms(),
+            verdict: Verdict::Deny,
+            score,
+            confidence: 0.5,
+            reasons: vec![],
+            source: DecisionSource::Model,
+            escalate: false,
+            pid: Some(pid),
+        };
+        let event = Event::new(EventKind::ProcessLaunched(ProcessInfo {
+            pid,
+            ppid: 100,
+            name: name.into(),
+            exe: Some(exe.into()),
+            cmd: vec![exe.into()],
+            parent_name: None,
+        }));
+        (decision, event)
+    }
+
+    fn enforce_policy() -> Policy {
+        Policy {
+            enforcement: EnforcementMode::Enforce,
+            ..Policy::default()
+        }
+    }
+
+    #[test]
+    fn monitor_mode_never_acts() {
+        let (d, e) = deny(4242, "evil", "/tmp/evil", 0.99);
+        let r = evaluate_auto_response(&d, &e, &Policy::default(), 999);
+        assert!(matches!(r, AutoResponse::Skip { .. }));
+    }
+
+    #[test]
+    fn enforce_kills_a_confident_deny() {
+        let (d, e) = deny(4242, "evil", "/tmp/evil", 0.99);
+        let r = evaluate_auto_response(&d, &e, &enforce_policy(), 999);
+        assert_eq!(r, AutoResponse::Kill { pid: 4242, reason: match &r {
+            AutoResponse::Kill { reason, .. } => reason.clone(),
+            _ => unreachable!(),
+        }});
+    }
+
+    #[test]
+    fn enforce_skips_low_score() {
+        let (d, e) = deny(4242, "evil", "/tmp/evil", 0.82); // deny, but below 0.90 auto-kill gate
+        let r = evaluate_auto_response(&d, &e, &enforce_policy(), 999);
+        assert!(matches!(r, AutoResponse::Skip { .. }));
+    }
+
+    #[test]
+    fn never_kills_itself_or_protected_or_system() {
+        // Own pid.
+        let (d, e) = deny(999, "evil", "/tmp/evil", 0.99);
+        assert!(matches!(evaluate_auto_response(&d, &e, &enforce_policy(), 999), AutoResponse::Skip { .. }));
+        // Protected name.
+        let (d, e) = deny(4242, "launchd", "/sbin/launchd", 0.99);
+        assert!(matches!(evaluate_auto_response(&d, &e, &enforce_policy(), 999), AutoResponse::Skip { .. }));
+        // Protected system path.
+        let (d, e) = deny(4242, "somethingsigned", "/System/Library/x", 0.99);
+        assert!(matches!(evaluate_auto_response(&d, &e, &enforce_policy(), 999), AutoResponse::Skip { .. }));
     }
 }

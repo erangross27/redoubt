@@ -23,6 +23,8 @@ pub struct DaemonState {
     events_seen: u64,
     denies: u64,
     escalations: u64,
+    /// Processes autonomously killed by the brain in `Enforce` mode.
+    auto_kills: u64,
     /// Observations folded in since the baseline was last persisted.
     unsaved: u64,
 }
@@ -37,8 +39,14 @@ impl DaemonState {
             events_seen: 0,
             denies: 0,
             escalations: 0,
+            auto_kills: 0,
             unsaved: 0,
         }
+    }
+
+    /// Record that the brain autonomously terminated a process.
+    pub fn record_auto_kill(&mut self) {
+        self.auto_kills = self.auto_kills.saturating_add(1);
     }
 
     /// Run one event through the brain, record the decision, and update counters.
@@ -107,10 +115,12 @@ impl DaemonState {
             uptime_ms: now_ms().saturating_sub(self.started_ms),
             sensor: "poll".to_string(),
             model_id: self.brain.model_id().map(|s| s.to_string()),
+            enforcement: format!("{:?}", self.brain.policy().enforcement).to_lowercase(),
             events_seen: self.events_seen,
             decisions_made: self.events_seen,
             denies: self.denies,
             escalations: self.escalations,
+            auto_kills: self.auto_kills,
             baseline_total_launches: baseline.total_launches,
             baseline_confidence: baseline.confidence(),
         }

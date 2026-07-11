@@ -113,8 +113,49 @@ pub enum Verdict {
     Deny,
 }
 
+/// How the brain is allowed to act on its own verdicts.
+///
+/// Phase 0 has no Endpoint Security `AUTH` path, so it cannot *block* an exec before it happens.
+/// But the responder's `kill(2)` needs no entitlement, so in [`EnforcementMode::Enforce`] the brain
+/// can autonomously terminate a process it confidently denies — a real, local, free detect-and-kill
+/// defense (the north star of "decide and act"), just reactive rather than pre-exec.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnforcementMode {
+    /// Observe and decide, but never act automatically. The safe default.
+    #[default]
+    Monitor,
+    /// Autonomously kill a process on a confident `Deny` (subject to guardrails).
+    Enforce,
+}
+
+/// Default auto-kill score gate: only very confident denials trigger an autonomous kill.
+fn default_auto_kill_score() -> f32 {
+    0.90
+}
+
+/// Process names the brain must never auto-kill, regardless of verdict — killing any of these
+/// would harm the system or Redoubt itself.
+fn default_protected_names() -> Vec<String> {
+    [
+        "launchd",
+        "kernel_task",
+        "WindowServer",
+        "loginwindow",
+        "logind",
+        "redoubtd",
+        "redoubtctl",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
 /// Runtime configuration for the engine. Serializable so it can be fetched/pushed by a
 /// controller (local CLI now, cloud later) with `GetPolicy` / `SetPolicy`.
+///
+/// The autonomous-response fields all carry serde defaults, so a policy written by an older build
+/// (or a hand-authored one omitting them) still loads and lands in the safe `Monitor` mode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Policy {
     /// Executables launched from these directories are treated as suspicious.
@@ -123,6 +164,15 @@ pub struct Policy {
     pub watch_dirs: Vec<String>,
     /// Rule ids that are active. Empty means "all built-in rules".
     pub enabled_rules: Vec<String>,
+    /// Whether the brain may act on its own verdicts. Defaults to the safe `Monitor`.
+    #[serde(default)]
+    pub enforcement: EnforcementMode,
+    /// Minimum decision score for an autonomous kill in `Enforce` mode.
+    #[serde(default = "default_auto_kill_score")]
+    pub auto_response_min_score: f32,
+    /// Process names that must never be auto-killed.
+    #[serde(default = "default_protected_names")]
+    pub protected_names: Vec<String>,
 }
 
 impl Default for Policy {
@@ -140,6 +190,9 @@ impl Default for Policy {
                 "/Library/LaunchDaemons".into(),
             ],
             enabled_rules: Vec::new(),
+            enforcement: EnforcementMode::Monitor,
+            auto_response_min_score: default_auto_kill_score(),
+            protected_names: default_protected_names(),
         }
     }
 }
@@ -148,6 +201,11 @@ impl Policy {
     /// Whether a rule is active under this policy.
     pub fn rule_enabled(&self, rule_id: &str) -> bool {
         self.enabled_rules.is_empty() || self.enabled_rules.iter().any(|r| r == rule_id)
+    }
+
+    /// Whether a process name is on the never-auto-kill protected list.
+    pub fn is_protected(&self, name: &str) -> bool {
+        self.protected_names.iter().any(|n| n == name)
     }
 }
 

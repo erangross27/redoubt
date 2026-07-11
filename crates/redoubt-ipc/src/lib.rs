@@ -50,12 +50,16 @@ pub struct StatusReport {
     pub sensor: String,
     /// The active trained model's id, or `None` if the brain is running rules+heuristic only.
     pub model_id: Option<String>,
+    /// Enforcement mode: `monitor` (advisory) or `enforce` (autonomous kill).
+    pub enforcement: String,
     pub events_seen: u64,
     pub decisions_made: u64,
     /// Decisions whose verdict was `Deny` (would-block).
     pub denies: u64,
     /// Decisions parked in the escalate band for the Tier-2 strategist.
     pub escalations: u64,
+    /// Processes the brain autonomously terminated in `enforce` mode.
+    pub auto_kills: u64,
     /// How many launches the adaptive baseline has folded in.
     pub baseline_total_launches: u64,
     /// 0..1 — how settled the brain is on this host.

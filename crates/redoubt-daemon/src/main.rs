@@ -14,7 +14,7 @@ use redoubt_core::{Decision, Event, EventKind, Policy, Verdict};
 use redoubt_ipc::{
     default_socket_path, read_msg, runtime_dir, write_msg, Command, Response,
 };
-use redoubt_respond::KillOutcome;
+use redoubt_respond::{AutoResponse, KillOutcome};
 use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Mutex;
@@ -39,7 +39,14 @@ async fn main() -> Result<()> {
 
     // The brain starts from whatever it learned on previous runs, so it keeps getting smarter
     // about this host across restarts.
-    let policy = Policy::default();
+    let mut policy = Policy::default();
+    // The LaunchAgent (or the user) can start us straight in enforce mode via the environment, so
+    // autonomous response survives a login/restart without a persisted policy. Absent/false → the
+    // safe monitor default. A running daemon can still be flipped live with `redoubtctl mode`.
+    if env_is_truthy("REDOUBT_ENFORCE") {
+        policy.enforcement = redoubt_core::EnforcementMode::Enforce;
+        warn!("starting in ENFORCE mode (REDOUBT_ENFORCE set) — will autonomously kill on confident denies");
+    }
     let baseline = HostBaseline::load(&baseline_path);
     info!(
         learned_launches = baseline.total_launches,
@@ -63,14 +70,17 @@ async fn main() -> Result<()> {
     let state: Shared = Arc::new(Mutex::new(DaemonState::new(brain, baseline_path)));
 
     // Sensor → brain event loop.
+    let self_pid = std::process::id() as i32;
     let mut events = redoubt_sensor_poll::spawn(&policy)?;
-    info!("poll sensor started (process + file watch)");
+    info!(enforcement = ?policy.enforcement, "poll sensor started (process + file watch)");
     let ev_state = state.clone();
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
             let mut st = ev_state.lock().await;
             let decision = st.assess(&event);
             log_decision(&event, &decision);
+            // The brain acts on its own verdict — autonomous, guardrailed, free of any entitlement.
+            autonomous_response(&mut st, &event, &decision, self_pid);
             st.maybe_save(SAVE_EVERY);
         }
         warn!("sensor stream ended");
@@ -147,6 +157,30 @@ async fn dispatch(cmd: Command, state: &Shared) -> Response {
     }
 }
 
+/// Act on a verdict if — and only if — the guardrails permit. In `Monitor` mode this is a no-op;
+/// in `Enforce` mode a confident `Deny` on an eligible process is terminated on the spot, and the
+/// action (or the reason it was skipped) is logged. This is the brain *acting*, on-device.
+fn autonomous_response(st: &mut DaemonState, event: &Event, decision: &Decision, self_pid: i32) {
+    let policy = st.policy();
+    match redoubt_respond::evaluate_auto_response(decision, event, &policy, self_pid) {
+        AutoResponse::Kill { pid, reason } => match redoubt_respond::kill_process(pid) {
+            Ok(KillOutcome::Signalled) => {
+                st.record_auto_kill();
+                warn!(pid, %reason, "AUTONOMOUS KILL — brain terminated a denied process");
+            }
+            Ok(KillOutcome::AlreadyGone) => {
+                debug!(pid, "auto-response target already exited");
+            }
+            Err(e) => warn!(pid, error = %e, "auto-response kill failed"),
+        },
+        // Only note skips for denials, so the log isn't noisy about the benign majority.
+        AutoResponse::Skip { why } if decision.verdict == Verdict::Deny => {
+            debug!(%why, pid = ?decision.pid, "auto-response held back on a deny");
+        }
+        AutoResponse::Skip { .. } => {}
+    }
+}
+
 /// Emit a decision to the log, loud for denials, quiet for the benign majority.
 fn log_decision(event: &Event, decision: &Decision) {
     let subject = match &event.kind {
@@ -171,6 +205,13 @@ fn log_decision(event: &Event, decision: &Decision) {
         ),
         Verdict::Allow => debug!(score = decision.score, subject = %subject, "allow"),
     }
+}
+
+/// Whether an environment variable is set to a truthy value (`1`, `true`, `yes`, `on`).
+fn env_is_truthy(key: &str) -> bool {
+    std::env::var(key)
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
 }
 
 fn init_tracing() {

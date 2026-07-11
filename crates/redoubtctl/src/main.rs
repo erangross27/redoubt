@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use redoubt_core::{Decision, Verdict};
+use redoubt_core::{Decision, EnforcementMode, Verdict};
 use redoubt_ipc::{default_socket_path, Client, Command, Response, StatusReport};
 
 #[derive(Parser)]
@@ -45,6 +45,12 @@ enum Cmd {
     /// Terminate a process by pid — the command→action path the brain's verdicts drive.
     Kill {
         pid: i32,
+    },
+    /// Show or set the enforcement mode: `monitor` (advisory) or `enforce` (autonomous kill).
+    Mode {
+        /// Omit to print the current mode; pass `monitor` or `enforce` to change it.
+        #[arg(value_parser = ["monitor", "enforce"])]
+        set: Option<String>,
     },
 }
 
@@ -96,6 +102,7 @@ async fn main() -> Result<()> {
                 println!("killed pid {pid}");
             }
         }
+        Cmd::Mode { set } => run_mode(&mut client, set).await?,
     }
 
     Ok(())
@@ -119,16 +126,55 @@ fn print_status(s: &StatusReport) {
         "  model           {}",
         s.model_id.as_deref().unwrap_or("(none — rules+heuristic)")
     );
+    let mode_note = if s.enforcement == "enforce" {
+        "enforce (autonomous kill)"
+    } else {
+        "monitor (advisory only)"
+    };
+    println!("  mode            {mode_note}");
     println!("  uptime          {}", human_duration(s.uptime_ms));
     println!("  events seen     {}", s.events_seen);
     println!("  decisions made  {}", s.decisions_made);
     println!("  denies          {}", s.denies);
     println!("  escalations     {}", s.escalations);
+    println!("  auto-kills      {}", s.auto_kills);
     println!(
         "  brain learned   {} launches (confidence {:.0}%)",
         s.baseline_total_launches,
         s.baseline_confidence * 100.0
     );
+}
+
+/// Print or change the enforcement mode. Setting it does a get-mutate-set on the whole policy so
+/// the daemon needs no dedicated command — the same `SetPolicy` the cloud console will use.
+async fn run_mode(client: &mut Client, set: Option<String>) -> Result<()> {
+    let Response::Policy(mut policy) = send(client, Command::GetPolicy).await? else {
+        anyhow::bail!("unexpected reply to get-policy");
+    };
+    match set {
+        None => {
+            println!("{}", mode_str(&policy.enforcement));
+        }
+        Some(m) => {
+            policy.enforcement = match m.as_str() {
+                "enforce" => EnforcementMode::Enforce,
+                _ => EnforcementMode::Monitor,
+            };
+            send(client, Command::SetPolicy(policy.clone())).await?;
+            println!("enforcement mode → {}", mode_str(&policy.enforcement));
+            if policy.enforcement == EnforcementMode::Enforce {
+                println!("⚠ Redoubt will now autonomously kill processes it denies with high confidence.");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn mode_str(m: &EnforcementMode) -> &'static str {
+    match m {
+        EnforcementMode::Monitor => "monitor",
+        EnforcementMode::Enforce => "enforce",
+    }
 }
 
 fn print_decisions(decisions: &[Decision]) {

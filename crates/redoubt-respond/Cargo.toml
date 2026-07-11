@@ -9,5 +9,6 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+redoubt-core = { workspace = true }
 anyhow = { workspace = true }
 libc = { workspace = true }

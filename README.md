@@ -37,8 +37,21 @@ cargo run -p redoubt-daemon
 # Terminal B — talk to it
 cargo run -p redoubtctl -- status
 cargo run -p redoubtctl -- decisions --limit 20
-cargo run -p redoubtctl -- policy get
+cargo run -p redoubtctl -- mode enforce   # brain autonomously kills confident denials
 ```
+
+### Run it for real — free, no Apple account
+
+Install Redoubt as an always-on background service (per-user LaunchAgent, no `sudo`, no
+entitlement, no payment):
+
+```sh
+./dist/install.sh              # MONITOR mode (advisory, safe default)
+./dist/install.sh --enforce    # ENFORCE mode (autonomous detect-and-kill)
+redoubtctl status
+```
+
+Full guide: [`docs/07-local-install.md`](docs/07-local-install.md).
 
 ### See the brain deny something
 
@@ -97,6 +110,7 @@ deep-dive](docs/02-decision-brain.md). Full index:
 - [`04-roadmap.md`](docs/04-roadmap.md) — phases and versions.
 - [`05-command-protocol.md`](docs/05-command-protocol.md) — the agent↔controller contract.
 - [`06-macos-esf-notes.md`](docs/06-macos-esf-notes.md) — entitlement, signing, SIP dev mode.
+- [`07-local-install.md`](docs/07-local-install.md) — **run it free on your Mac** (LaunchAgent, monitor vs. enforce).
 
 ## Build & test
 
