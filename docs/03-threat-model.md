@@ -29,14 +29,14 @@ Two consequences shape Redoubt:
 | --- | --- | --- | --- |
 | Execution | `T1059` command/scripting; `curl \| sh` | ✅ downloader-parent rule + `from_suspicious_dir` | ESF `EXEC` args, script content |
 | Execution | `T1204` user execution from staging dir | ✅ `exec_from_suspicious_dir` rule | — |
-| Persistence | `T1543.001/.004` LaunchAgents/Daemons | ✅ `launch_item_persistence` rule (plist watch) | plist parsing, `RunAtLoad` inspection |
+| Persistence | `T1543.001/.004` LaunchAgents/Daemons | ✅ `launch_item_persistence` rule (plist watch) **+ dormant-persistence sweep** — parses existing LaunchAgents/Daemons (XML+binary) and flags staging-dir targets / Apple-label masquerades (`redoubt-hunt`) | Linux/Windows surfaces |
 | Persistence | `T1547` login items, `T1053` cron/at | ✅ `scheduled_or_login_persistence` rule | Phase 1 depth |
 | Priv. Esc. | `T1548` sudo/setuid abuse | — | ESF + rule engine |
 | Defense Evasion | `T1027` obfuscated/dropped payloads | ✅ `high_entropy_dropped_payload` + `name_entropy` + YARA content | more YARA rules |
 | Defense Evasion | `T1553` subvert trust controls | ✅ **real `codesign` verdict** (`untrusted_signature` rule) | — |
-| Credential Access | `T1555` keychains, `T1552` files | ✅ **honeytoken tripwire** — decoy credential files; tamper/encrypt → Critical `T1552` → P1 incident (`redoubt-deception`) | ESF file-*read* events (true exfil), keychain/TCC events |
+| Credential Access | `T1555` keychains, `T1552` files | ✅ **honeytoken tripwire** — decoy credential files, **incl. non-colliding bait planted among real `~/.aws`/`~/.ssh`/`~/.kube` secrets**; tamper/encrypt → Critical `T1552` → P1 incident (`redoubt-deception`) | ESF file-*read* events (true exfil), keychain/TCC events |
 | Injection | `T1055` `DYLD_INSERT_LIBRARIES`, dylib hijack | — | ESF env/`MMAP` events |
-| C2 / Exfil | `T1071`, `T1041` | — | Network Extension (Phase 3) |
+| C2 / Exfil | `T1071`, `T1041` | ✅ **coarse beacon hunt** — polls established outbound connections; flags an unknown process talking to a raw public IP on a non-standard port (`redoubt-hunt`) | Network Extension for per-flow bytes/JA3 (Phase 3) |
 
 Phase 0 deliberately covers a narrow, high-signal slice end-to-end rather than a shallow bit of
 everything. Each later phase deepens a column.
@@ -68,6 +68,42 @@ the campaign from the third probe. *Honest limit (free):* a developer machine co
 many fresh unsigned binaries in a burst can also raise this — it contributes graduated suspicion, not
 a hard block, and the clean discriminator (build-tool vs. orphan/downloaded parent lineage) needs ESF
 process events (Phase 1).
+
+## Hunting what is already here — dormant footholds
+
+The live sensor + brain judge events as they *happen*. But an attacker may have landed **before**
+Redoubt was installed: a LaunchAgent that re-runs a payload every login, a beacon already
+established. Nothing new launches, so the event stream is silent. The **proactive hunts**
+(`redoubt-hunt`) sweep the host's standing state at start-up and on a slow timer:
+
+- **Dormant-persistence sweep.** Parses every launchd persistence entry (XML *and* binary plists)
+  in the LaunchAgents/Daemons directories and raises an alert on the two high-signal shapes: a
+  program that runs from a world-writable staging directory (`/tmp`, `/Users/Shared`, …), and a
+  `com.apple.*` label living outside `/System` (a masquerade). Deliberately tight to avoid flagging
+  the many legitimate agents that point into `/Applications` or a hidden tool dir like `~/.local`.
+  *Verified live:* two planted footholds were flagged Critical `T1543.001` at boot. *Honest limit:*
+  provenance is a path heuristic, not a signature check; system daemon directories may need
+  privilege to read (skipped, not failed); only macOS surfaces are swept today.
+- **Coarse C2 / exfil hunt.** Enumerates established outbound connections and their owning process
+  (`lsof` field-mode) and flags an unknown process holding a connection to a **raw public IP on a
+  non-standard port** — the shape of a beacon. Loopback/private destinations and known clients
+  (browsers, system services, dev tools) are silent. *Honest limit:* a **lead generator**, not a
+  conviction — poll-time visibility (a short beacon between polls is missed), no payload inspection,
+  and custom clients can match the shape; so it is **Medium** severity and names the process to
+  triage rather than driving an autonomous kill. The clean discriminator (per-flow bytes, JA3) needs
+  the network extension.
+
+## Proving it end-to-end — the closed-loop attacker
+
+Beyond the per-tactic campaigns, the proving ground (`redoubt-redteam`) runs a **closed-loop
+adaptive kill-chain**: one autonomous agent that reads each verdict and pivots — obvious drop →
+renamed under-threshold drops → polymorphic burst → (once blocked) credential theft → persistence →
+disable-the-defender → ransomware → exfil. Against the incumbent-style architectures it is stopped
+at the `/tmp` drop, then runs the entire remaining mission undetected (5/5 objectives). Against
+Redoubt the campaign detector pushes it off code-execution at the third probe, and every pivot
+thereafter trips a different wire — honeytoken, persistence sweep, self-defense, ransomware canary,
+beacon hunt. Scoreboard: **Redoubt 7/7, incumbents 2/7.** This is the standing, repeatable evidence
+that the defenses compose against an adversary that adapts, not just against fixed test cases.
 
 ## Attacks against Redoubt itself
 

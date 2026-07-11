@@ -30,7 +30,9 @@ What makes the brain worth building:
 > Apple entitlement**. Process + file sensing; the adaptive brain **driven by a self-trained model
 > baked into the binary**; real `codesign` + MITRE detection; incident correlation with a guardrailed
 > auto-response playbook; an outbound cloud connector; an **on-device Tier-2 strategist**; and
-> **active deception** (credential honeytokens). Only **Phase 1** (real-time Endpoint Security) is
+> **active deception** (credential honeytokens, incl. bait among your real `~/.aws`/`~/.ssh`
+> secrets); **self-defense** (tamper + force-kill + ransomware canary); and **proactive hunts**
+> (dormant-persistence sweep + coarse C2/exfil beacons). Only **Phase 1** (real-time Endpoint Security) is
 > deferred — it needs the $100 Apple entitlement.
 
 ## Quick start
@@ -91,6 +93,33 @@ redoubtctl strategy N # → P1 "Credential access — honeytoken tripped", 90% �
                       #   rotate the secrets, hunt the accessor (not "quarantine the decoy")
 ```
 
+### Hunt for a foothold planted before you installed Redoubt
+
+At start-up (and on a slow timer) Redoubt sweeps the launchd persistence surfaces and outbound
+connections for things the live event stream never sees — a payload made persistent, a beacon
+already phoning home:
+
+```sh
+# Simulate a dormant foothold an attacker left behind: a LaunchAgent auto-running a /tmp payload.
+cat > ~/Library/LaunchAgents/com.evil.persist.plist <<'EOF'
+<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.evil.persist</string>
+<key>ProgramArguments</key><array><string>/tmp/.cache/payload</string></array>
+<key>RunAtLoad</key><true/></dict></plist>
+EOF
+
+redoubtctl alerts     # → [CRIT] T1543.001  Persistence foothold in a staging directory …
+rm ~/Library/LaunchAgents/com.evil.persist.plist   # clean up the simulation
+```
+
+### Prove it against an autonomous attacker
+
+```sh
+cargo run -p redoubt-redteam            # an attacker agent runs 7 campaigns (incl. a closed-loop
+                                        # adaptive kill-chain) vs. 3 defender architectures
+# → Static classifier  2/7    Naive adaptive  2/7    Redoubt  7/7
+```
+
 ### Retrain the shipped model
 
 ```sh
@@ -114,7 +143,8 @@ The daemon loads the baked-in model by default, or a `~/.redoubt/model.json` ove
 | `redoubt-strategist` | On-device Tier-2 reasoning (ours, no cloud LLM): attack pattern, objective, priority, recommendations. |
 | `redoubt-deception` | Active deception: plants credential honeytokens and raises a Critical `T1552` alert when the bait is touched. |
 | `redoubt-selfdefense` | Protect the protector: tamper-detects Redoubt's own binary/LaunchAgent, flags force-kill restarts, and a ransomware mass-modification canary. |
-| `redoubt-redteam` | Agent-vs-agent proving ground: an autonomous attacker vs. three defender architectures across 6 campaigns. |
+| `redoubt-hunt` | Proactive hunting: sweeps the OS persistence surfaces for dormant footholds (T1543/T1547) and polls outbound connections for coarse C2/exfil beacons (T1071). |
+| `redoubt-redteam` | Agent-vs-agent proving ground: an autonomous attacker vs. three defender architectures across 7 campaigns, incl. a closed-loop adaptive kill-chain. |
 | `redoubt-cloud` | Outbound connector — speaks the same `Command`/`Response` protocol to a remote control plane (TCP, or TLS via `--features tls`). |
 | `redoubt-ipc` | The command protocol (`Command`/`Response`) + local Unix-socket client. One contract, two transports. |
 | `redoubt-respond` | The enforcing hand: guardrailed `kill` / autonomous response; quarantine / isolate next. |
