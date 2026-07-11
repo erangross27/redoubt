@@ -1,0 +1,13 @@
+[package]
+name = "redoubt-selfdefense"
+description = "Protect the protector: detect attempts to disable Redoubt (tampering with its binary/LaunchAgent, force-kill restarts) and mass-file-modification (ransomware) bursts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+redoubt-core = { workspace = true }
+tracing = { workspace = true }

@@ -113,6 +113,8 @@ The daemon loads the baked-in model by default, or a `~/.redoubt/model.json` ove
 | `redoubt-incident` | Correlates alerts + decisions into scored **incidents** with a specialist rationale + playbook trigger. |
 | `redoubt-strategist` | On-device Tier-2 reasoning (ours, no cloud LLM): attack pattern, objective, priority, recommendations. |
 | `redoubt-deception` | Active deception: plants credential honeytokens and raises a Critical `T1552` alert when the bait is touched. |
+| `redoubt-selfdefense` | Protect the protector: tamper-detects Redoubt's own binary/LaunchAgent, flags force-kill restarts, and a ransomware mass-modification canary. |
+| `redoubt-redteam` | Agent-vs-agent proving ground: an autonomous attacker vs. three defender architectures across 6 campaigns. |
 | `redoubt-cloud` | Outbound connector — speaks the same `Command`/`Response` protocol to a remote control plane (TCP, or TLS via `--features tls`). |
 | `redoubt-ipc` | The command protocol (`Command`/`Response`) + local Unix-socket client. One contract, two transports. |
 | `redoubt-respond` | The enforcing hand: guardrailed `kill` / autonomous response; quarantine / isolate next. |

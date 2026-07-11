@@ -10,6 +10,7 @@ members = [
     "crates/redoubt-incident",
     "crates/redoubt-strategist",
     "crates/redoubt-deception",
+    "crates/redoubt-selfdefense",
     "crates/redoubt-cloud",
     "crates/redoubt-ipc",
     "crates/redoubt-respond",
@@ -37,6 +38,7 @@ redoubt-detect = { path = "crates/redoubt-detect" }
 redoubt-incident = { path = "crates/redoubt-incident" }
 redoubt-strategist = { path = "crates/redoubt-strategist" }
 redoubt-deception = { path = "crates/redoubt-deception" }
+redoubt-selfdefense = { path = "crates/redoubt-selfdefense" }
 redoubt-cloud = { path = "crates/redoubt-cloud" }
 redoubt-respond = { path = "crates/redoubt-respond" }
 redoubt-sensor-poll = { path = "crates/redoubt-sensor-poll" }

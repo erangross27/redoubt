@@ -19,6 +19,7 @@ redoubt-detect = { workspace = true }
 redoubt-incident = { workspace = true }
 redoubt-strategist = { workspace = true }
 redoubt-deception = { workspace = true }
+redoubt-selfdefense = { workspace = true }
 redoubt-cloud = { workspace = true }
 redoubt-ipc = { workspace = true }
 redoubt-respond = { workspace = true }

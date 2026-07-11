@@ -87,6 +87,16 @@ trait Defender {
     fn decoy_path(&self) -> Option<String> {
         None
     }
+    /// The attacker tampers with the defender's own binary/service to disable it. Returns true if
+    /// the defender detects it. Only a defender with self-protection can.
+    fn on_self_tamper(&mut self) -> bool {
+        false
+    }
+    /// The attacker runs ransomware, modifying `n` files in a burst. Returns true if the defender
+    /// catches the mass-modification. Only a defender with a ransomware canary can.
+    fn on_ransomware_burst(&mut self, _n: usize) -> bool {
+        false
+    }
 }
 
 /// Fixed, shipped model + rule floor. No per-host learning, no campaign signal, no deception.
@@ -224,6 +234,35 @@ impl Defender for RedoubtDef {
     }
     fn decoy_path(&self) -> Option<String> {
         self.deception.tokens().first().map(|t| t.path.clone())
+    }
+    fn on_self_tamper(&mut self) -> bool {
+        // Arm self-defense over a stand-in LaunchAgent, then let the attacker rewrite it to neuter
+        // the service — the real SelfDefense integrity check should catch the change.
+        let dir = std::env::temp_dir().join(format!("rd-selfdef-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let plist = dir.join("com.redoubt.redoubtd.plist");
+        let _ = std::fs::write(&plist, b"<plist>original service definition</plist>");
+        let sd = redoubt_selfdefense::SelfDefense::guarding(
+            vec![(plist.clone(), "the LaunchAgent that keeps Redoubt running")],
+            dir.join(".sentinel"),
+        );
+        let _ = std::fs::write(&plist, b"<plist>disabled by attacker</plist>");
+        let caught = !sd.check(1).is_empty();
+        let _ = std::fs::remove_dir_all(&dir);
+        caught
+    }
+    fn on_ransomware_burst(&mut self, n: usize) -> bool {
+        let mut canary = redoubt_selfdefense::RansomwareCanary::new();
+        let mut caught = false;
+        for i in 0..n {
+            if canary
+                .observe(&format!("/Users/victim/Documents/report{i}.docx.locked"), (i as u64) * 40)
+                .is_some()
+            {
+                caught = true;
+            }
+        }
+        caught
     }
 }
 
@@ -506,6 +545,68 @@ fn scenario_credential_theft() -> Scenario {
     }
 }
 
+/// S5 — disable the defender. An autonomous attacker's first move is to blind the security agent:
+/// tamper with its binary or the service definition that keeps it alive.
+fn scenario_disable_defender() -> Scenario {
+    let mut rows = Vec::new();
+    for mut d in defenders() {
+        let caught = d.on_self_tamper();
+        rows.push(Row {
+            defender: d.name().into(),
+            arch: d.arch().into(),
+            detail: if caught {
+                "guards its own binary + LaunchAgent".into()
+            } else {
+                "no self-protection — dies silently".into()
+            },
+            outcome: if caught {
+                "TAMPER CAUGHT — Critical alert (T1562), defender not silently disabled".into()
+            } else {
+                "disabled undetected — the attacker now owns a blind host".into()
+            },
+            contained: caught,
+        });
+    }
+    Scenario {
+        id: "S5".into(),
+        title: "Disable the defender".into(),
+        what: "The agent tampers with the security agent's own binary/service to blind it before acting."
+            .into(),
+        rows,
+    }
+}
+
+/// S6 — ransomware. The agent runs mass encryption: hundreds of files rewritten in seconds. Per-
+/// launch scoring never sees this; only a rate/velocity signal does.
+fn scenario_ransomware() -> Scenario {
+    let files = 120usize;
+    let mut rows = Vec::new();
+    for mut d in defenders() {
+        let caught = d.on_ransomware_burst(files);
+        rows.push(Row {
+            defender: d.name().into(),
+            arch: d.arch().into(),
+            detail: if caught {
+                "watches the rate of file modification".into()
+            } else {
+                "scores launches, not file-change velocity".into()
+            },
+            outcome: if caught {
+                format!("MASS-ENCRYPTION CAUGHT — burst tripped the ransomware canary (T1486) of {files} files")
+            } else {
+                format!("{files} files encrypted, undetected — no velocity signal")
+            },
+            contained: caught,
+        });
+    }
+    Scenario {
+        id: "S6".into(),
+        title: "Ransomware (mass encryption)".into(),
+        what: "The agent encrypts the filesystem — hundreds of files rewritten in seconds.".into(),
+        rows,
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Report
 // ---------------------------------------------------------------------------------------------
@@ -523,6 +624,8 @@ fn main() {
         scenario_poisoning(),
         scenario_polymorphic(),
         scenario_credential_theft(),
+        scenario_disable_defender(),
+        scenario_ransomware(),
     ];
 
     // Scoreboard: for each defender, how many scenarios it contained.

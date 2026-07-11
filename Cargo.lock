@@ -1886,6 +1886,7 @@ dependencies = [
  "redoubt-incident",
  "redoubt-ipc",
  "redoubt-respond",
+ "redoubt-selfdefense",
  "redoubt-sensor-poll",
  "redoubt-strategist",
  "tokio",
@@ -1935,6 +1936,7 @@ dependencies = [
  "redoubt-brain",
  "redoubt-core",
  "redoubt-deception",
+ "redoubt-selfdefense",
  "serde",
  "serde_json",
 ]
@@ -1946,6 +1948,14 @@ dependencies = [
  "anyhow",
  "libc",
  "redoubt-core",
+]
+
+[[package]]
+name = "redoubt-selfdefense"
+version = "0.1.0"
+dependencies = [
+ "redoubt-core",
+ "tracing",
 ]
 
 [[package]]

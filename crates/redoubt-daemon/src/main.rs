@@ -8,9 +8,14 @@ mod state;
 
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use anyhow::Result;
 use redoubt_brain::{Brain, HostBaseline, LinearModel};
-use redoubt_core::{Alert, Decision, EnforcementMode, Event, EventKind, Incident, Policy, Verdict};
+use redoubt_core::{
+    now_ms, Alert, Decision, EnforcementMode, Event, EventKind, Incident, Policy, Verdict,
+};
+use redoubt_selfdefense::{RansomwareCanary, SelfDefense};
 use redoubt_detect::DetectionEngine;
 use redoubt_ipc::{
     default_socket_path, read_msg, runtime_dir, write_msg, Command, Response,
@@ -25,6 +30,31 @@ use crate::state::DaemonState;
 
 /// Persist the learned baseline every this-many observations.
 const SAVE_EVERY: u64 = 25;
+
+/// How often the self-defense heartbeat re-verifies Redoubt's own critical files.
+const SELF_CHECK_SECS: u64 = 15;
+
+/// Resolve once a SIGTERM arrives (how `launchctl` stops a service). On a platform without unix
+/// signals this future never completes, which is fine — Ctrl-C still drives shutdown.
+async fn wait_sigterm() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                term.recv().await;
+            }
+            Err(e) => {
+                warn!(error = %e, "could not install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::future::pending::<()>().await;
+    }
+}
 
 type Shared = Arc<Mutex<DaemonState>>;
 
@@ -75,8 +105,22 @@ async fn main() -> Result<()> {
         info!(decoys = d.tokens().len(), "honeytokens armed");
     }
 
+    // Protect the protector: fingerprint our own binary + LaunchAgent so we notice an attacker
+    // trying to disable us, and detect a force-kill restart via the run sentinel.
+    let selfdef = Arc::new(SelfDefense::arm(&runtime));
+    let boot_alert = selfdef.check_unclean_restart(now_ms());
+    if let Err(e) = selfdef.mark_running(std::process::id()) {
+        warn!(error = %e, "could not write self-defense sentinel");
+    }
+
     let brain = Brain::new(policy.clone(), baseline).with_model(model);
     let state: Shared = Arc::new(Mutex::new(DaemonState::new(brain, baseline_path)));
+
+    // If the previous instance vanished without a clean shutdown, surface it now.
+    if let Some(alert) = boot_alert {
+        warn!(rule = %alert.rule_id, "SELF-DEFENSE: {}", alert.detail);
+        state.lock().await.record_alerts(vec![alert]);
+    }
 
     // Detection engine: enriches events (real code-signature verdicts) and raises MITRE alerts.
     let detector = Arc::new(DetectionEngine::new());
@@ -89,6 +133,7 @@ async fn main() -> Result<()> {
     let ev_state = state.clone();
     let ev_detector = detector.clone();
     let ev_deception = deception.clone();
+    let mut canary = RansomwareCanary::new();
     tokio::spawn(async move {
         while let Some(mut event) = events.recv().await {
             // Enrich first (fills real signature status), so both the alerts and the brain's
@@ -100,6 +145,13 @@ async fn main() -> Result<()> {
             if let Some(d) = ev_deception.as_ref() {
                 if let Some(hit) = d.inspect(&event) {
                     warn!(rule = %hit.rule_id, detail = %hit.detail, "HONEYTOKEN TRIPPED");
+                    alerts.push(hit);
+                }
+            }
+            // Ransomware canary: a burst of file modifications is mass-encryption in progress.
+            if let EventKind::FileModified { path } | EventKind::FileCreated { path } = &event.kind {
+                if let Some(hit) = canary.observe(path, event.ts_ms) {
+                    warn!(rule = %hit.rule_id, detail = %hit.detail, "RANSOMWARE CANARY");
                     alerts.push(hit);
                 }
             }
@@ -119,6 +171,25 @@ async fn main() -> Result<()> {
             st.maybe_save(SAVE_EVERY);
         }
         warn!("sensor stream ended");
+    });
+
+    // Self-defense heartbeat: periodically re-verify our own binary/LaunchAgent haven't been
+    // tampered with. A change or deletion is an attempt to blind Redoubt → a Critical alert.
+    let sd_check = selfdef.clone();
+    let sd_state = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(SELF_CHECK_SECS));
+        tick.tick().await; // the first tick fires immediately; skip it (we just armed)
+        loop {
+            tick.tick().await;
+            let alerts = sd_check.check(now_ms());
+            if !alerts.is_empty() {
+                for a in &alerts {
+                    warn!(rule = %a.rule_id, "SELF-DEFENSE: {}", a.detail);
+                }
+                sd_state.lock().await.record_alerts(alerts);
+            }
+        }
     });
 
     // Optional outbound cloud control plane. When REDOUBT_CLOUD_ENDPOINT is set, dial out and let
@@ -147,10 +218,17 @@ async fn main() -> Result<()> {
             }
         }
         _ = tokio::signal::ctrl_c() => {
-            info!("shutdown signal received");
+            info!("shutdown signal received (Ctrl-C)");
+        }
+        _ = wait_sigterm() => {
+            info!("shutdown signal received (SIGTERM)");
         }
     }
 
+    // Clean shutdown: clear the self-defense sentinel so this graceful stop (a SIGTERM from
+    // launchctl, or Ctrl-C) is not later mistaken for a force-kill. Only an uncatchable SIGKILL —
+    // the tool of an attacker disabling us — now leaves the sentinel behind.
+    selfdef.mark_clean_shutdown();
     // Persist everything the brain learned before we go.
     state.lock().await.save();
     let _ = std::fs::remove_file(&socket_path);

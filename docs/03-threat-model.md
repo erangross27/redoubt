@@ -90,9 +90,18 @@ process events (Phase 1).
   The immutable **rules floor** remains underneath all of this: adaptation can never talk a
   known-bad pattern below what the rules assert. Still ahead: trust-discount the low-confidence
   bootstrap window, and per-path decay caps for the fully-benign-looking (full-weight) case.
-- **Killing or blinding the daemon.** A privileged attacker may try to terminate `redoubtd` or
-  unload the (future) system extension. Mitigations: run as a privileged, restartable service; ESF
-  itself can protect the extension; tamper events are high-severity.
+- **Killing or blinding the daemon.** Disabling the defender is an autonomous attacker's *first*
+  move. **Mitigated today** (`redoubt-selfdefense`, free): the LaunchAgent's `KeepAlive` auto-restarts
+  a killed `redoubtd`; a run *sentinel* means an uncatchable `SIGKILL` is flagged on the next start as
+  an unclean restart (T1489), while a graceful `SIGTERM`/Ctrl-C clears it (no false positive); and a
+  15 s integrity heartbeat fingerprints our own binary + LaunchAgent, raising a Critical `T1562.001`
+  if either is modified or deleted. *Verified live.* A privileged attacker can still escalate; ESF
+  will further protect a future system extension.
+- **Ransomware / mass encryption.** Scoring each process launch never sees a payload that simply
+  rewrites thousands of files. A **ransomware canary** (`redoubt-selfdefense`) watches the *rate* of
+  file modification and raises a Critical `T1486` on a burst. *Honest limit:* legitimate bulk work
+  (`git checkout`, `npm install`) can also burst — the threshold sits well above ordinary use, and
+  the clean per-process discriminator needs ESF (Phase 1). *Verified live.*
 - **Socket abuse.** The command socket can kill processes and change policy. It lives under
   `~/.redoubt/` with owner-only intent; Phase 4 adds authentication for any non-local controller,
   and the endpoint never listens inbound from the internet.
