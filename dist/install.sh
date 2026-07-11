@@ -25,16 +25,27 @@ for arg in "$@"; do
   esac
 done
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO_ROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "==> Building release binaries (cargo build --release)"
-cargo build --release -p redoubt-daemon -p redoubtctl
+# Resolve the binaries: prefer prebuilt ones shipped beside this script (a release tarball),
+# otherwise build from source if this is a checkout with cargo available.
+if [[ -x "$SCRIPT_DIR/redoubtd" && -x "$SCRIPT_DIR/redoubtctl" ]]; then
+  echo "==> Using prebuilt binaries from $SCRIPT_DIR"
+  DAEMON_SRC="$SCRIPT_DIR/redoubtd"; CTL_SRC="$SCRIPT_DIR/redoubtctl"
+elif command -v cargo >/dev/null 2>&1 && [[ -f "$SCRIPT_DIR/../Cargo.toml" ]]; then
+  echo "==> Building release binaries (cargo build --release)"
+  ( cd "$SCRIPT_DIR/.." && cargo build --release -p redoubt-daemon -p redoubtctl )
+  DAEMON_SRC="$SCRIPT_DIR/../target/release/redoubtd"
+  CTL_SRC="$SCRIPT_DIR/../target/release/redoubtctl"
+else
+  echo "error: no prebuilt binaries beside this script and cargo is unavailable to build them." >&2
+  exit 1
+fi
 
 echo "==> Installing binaries to $BIN_DIR"
 mkdir -p "$BIN_DIR" "$HOME/.redoubt"
-install -m 0755 target/release/redoubtd  "$BIN_DIR/redoubtd"
-install -m 0755 target/release/redoubtctl "$BIN_DIR/redoubtctl"
+install -m 0755 "$DAEMON_SRC" "$BIN_DIR/redoubtd"
+install -m 0755 "$CTL_SRC" "$BIN_DIR/redoubtctl"
 
 echo "==> Writing LaunchAgent → $PLIST"
 mkdir -p "$(dirname "$PLIST")"
@@ -90,7 +101,7 @@ echo "==> Redoubt installed and running."
 echo "    Status:   $BIN_DIR/redoubtctl status"
 echo "    Live log: tail -f $LOG"
 echo "    Enforce:  $BIN_DIR/redoubtctl mode enforce      (autonomous kill)"
-echo "    Remove:   $REPO_ROOT/dist/uninstall.sh"
+echo "    Remove:   $SCRIPT_DIR/uninstall.sh"
 echo
 if ! echo "$PATH" | tr ':' '\n' | grep -qx "$BIN_DIR"; then
   echo "Note: $BIN_DIR is not on your PATH. Add it, or call the binaries by full path."

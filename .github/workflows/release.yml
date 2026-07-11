@@ -1,0 +1,100 @@
+name: Release
+
+# Build installable, self-contained packages for macOS, Linux and Windows on their native runners
+# (the only place each target can be truly built + linked), and attach them to a GitHub Release.
+#
+#   Tag a release:  git tag v0.1.0 && git push origin v0.1.0
+#   Or run manually from the Actions tab (builds the packages without publishing a release).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: package (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest,   target: aarch64-apple-darwin,      name: macos-arm64 }
+          - { os: macos-latest,   target: x86_64-apple-darwin,       name: macos-x64 }
+          - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu,  name: linux-x64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc,    name: windows-x64 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --target ${{ matrix.target }} -p redoubt-daemon -p redoubtctl
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          pkg="redoubt-${{ matrix.name }}"
+          out="dist-pkg/$pkg"
+          mkdir -p "$out"
+          cp "target/${{ matrix.target }}/release/redoubtd"  "$out/"
+          cp "target/${{ matrix.target }}/release/redoubtctl" "$out/"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            cp dist/install.sh dist/uninstall.sh "$out/"
+          else
+            cp dist/linux/install.sh dist/linux/uninstall.sh "$out/"
+          fi
+          cp README.md LICENSE "$out/"
+          chmod +x "$out"/redoubtd "$out"/redoubtctl "$out"/*.sh
+          tar -C dist-pkg -czf "$pkg.tar.gz" "$pkg"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pkg = "redoubt-${{ matrix.name }}"
+          $out = "dist-pkg/$pkg"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/redoubtd.exe"  "$out/"
+          Copy-Item "target/${{ matrix.target }}/release/redoubtctl.exe" "$out/"
+          Copy-Item dist/windows/install.ps1, dist/windows/uninstall.ps1 "$out/"
+          Copy-Item README.md, LICENSE "$out/"
+          Compress-Archive -Path "$out/*" -DestinationPath "$pkg.zip" -Force
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: redoubt-${{ matrix.name }}
+          path: |
+            *.tar.gz
+            *.zip
+
+  release:
+    name: publish release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all packages
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          generate_release_notes: true

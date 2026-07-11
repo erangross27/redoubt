@@ -1,0 +1,17 @@
+[Unit]
+Description=Redoubt endpoint defense daemon
+Documentation=https://github.com/erangross27/redoubt
+After=network.target
+
+[Service]
+Type=simple
+# %h expands to the user's home directory (this is a per-user unit — no root required).
+ExecStart=%h/.local/bin/redoubtd
+# The KeepAlive equivalent: bring the daemon straight back if it exits or is killed.
+Restart=always
+RestartSec=2
+Environment=RUST_LOG=info
+# REDOUBT_ENFORCE is injected here by install.sh --enforce.
+
+[Install]
+WantedBy=default.target

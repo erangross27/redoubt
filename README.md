@@ -32,8 +32,9 @@ What makes the brain worth building:
 > auto-response playbook; an outbound cloud connector; an **on-device Tier-2 strategist**; and
 > **active deception** (credential honeytokens, incl. bait among your real `~/.aws`/`~/.ssh`
 > secrets); **self-defense** (tamper + force-kill + ransomware canary); and **proactive hunts**
-> (dormant-persistence sweep + coarse C2/exfil beacons). Only **Phase 1** (real-time Endpoint Security) is
-> deferred — it needs the $100 Apple entitlement.
+> (dormant-persistence sweep + coarse C2/exfil beacons). The core defense **runs on macOS, Linux, and
+> Windows 11** with per-OS installers. Only **Phase 1** (real-time Endpoint Security) is deferred — it
+> needs the $100 Apple entitlement.
 
 ## Quick start
 
@@ -47,18 +48,30 @@ cargo run -p redoubtctl -- decisions --limit 20
 cargo run -p redoubtctl -- mode enforce   # brain autonomously kills confident denials
 ```
 
-### Run it for real — free, no Apple account
+### Run it for real — free, cross-platform, no account
 
-Install Redoubt as an always-on background service (per-user LaunchAgent, no `sudo`, no
-entitlement, no payment):
+Install Redoubt as an always-on **per-user** background service — no `sudo`/admin, no entitlement,
+no payment. Same model on every OS (LaunchAgent / systemd user unit / Scheduled Task), auto-restarted
+if it stops:
 
 ```sh
+# macOS
 ./dist/install.sh              # MONITOR mode (advisory, safe default)
 ./dist/install.sh --enforce    # ENFORCE mode (autonomous detect-and-kill)
+
+# Linux
+./dist/linux/install.sh        # or --enforce
+
+# Windows 11 (PowerShell)
+powershell -ExecutionPolicy Bypass -File .\dist\windows\install.ps1   # or -Enforce
+
 redoubtctl status
 ```
 
-Full guide: [`docs/07-local-install.md`](docs/07-local-install.md).
+Prefer a prebuilt package? Each [GitHub Release](https://github.com/erangross27/redoubt/releases)
+attaches a self-contained `.tar.gz` / `.zip` per OS (binaries + installer). Full guide:
+[`docs/08-packaging.md`](docs/08-packaging.md) · macOS deep-dive:
+[`docs/07-local-install.md`](docs/07-local-install.md).
 
 ### See the brain deny something
 
@@ -168,6 +181,7 @@ deep-dive](docs/02-decision-brain.md). Full index:
 - [`05-command-protocol.md`](docs/05-command-protocol.md) — the agent↔controller contract.
 - [`06-macos-esf-notes.md`](docs/06-macos-esf-notes.md) — entitlement, signing, SIP dev mode.
 - [`07-local-install.md`](docs/07-local-install.md) — **run it free on your Mac** (LaunchAgent, monitor vs. enforce).
+- [`08-packaging.md`](docs/08-packaging.md) — **install on macOS, Linux, or Windows 11**; the release/CI build pipeline.
 
 ## Build & test
 
