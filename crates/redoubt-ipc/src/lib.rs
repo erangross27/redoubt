@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
-use redoubt_core::{Decision, Policy};
+use redoubt_core::{Alert, Decision, Policy};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -35,6 +35,8 @@ pub enum Command {
     SetPolicy(Policy),
     /// The most recent decisions the brain has made, newest last.
     Decisions { limit: usize },
+    /// The most recent MITRE ATT&CK alerts the detection engine raised, newest last.
+    Alerts { limit: usize },
     /// Act on a verdict: terminate a process by pid. This is the command→action path the
     /// cloud console will reuse unchanged.
     Kill { pid: i32 },
@@ -58,6 +60,8 @@ pub struct StatusReport {
     pub denies: u64,
     /// Decisions parked in the escalate band for the Tier-2 strategist.
     pub escalations: u64,
+    /// Technique-tagged MITRE alerts raised by the detection engine.
+    pub alerts_raised: u64,
     /// Processes the brain autonomously terminated in `enforce` mode.
     pub auto_kills: u64,
     /// How many launches the adaptive baseline has folded in.
@@ -77,6 +81,7 @@ pub enum Response {
     Status(StatusReport),
     Policy(Policy),
     Decisions(Vec<Decision>),
+    Alerts(Vec<Alert>),
     Killed { pid: i32 },
     /// Generic success for commands with no payload (e.g. `SetPolicy`).
     Ok,
@@ -167,11 +172,21 @@ mod tests {
             escalate: false,
             pid: Some(42),
         };
+        let alert = Alert {
+            ts_ms: 1,
+            rule_id: "exec_from_suspicious_dir".into(),
+            title: "Execution from a staging directory".into(),
+            severity: redoubt_core::Severity::Medium,
+            mitre: Some("T1204".into()),
+            detail: "detail".into(),
+            pid: Some(42),
+        };
         let variants = vec![
             Response::Ok,
             Response::Error("boom".into()),
             Response::Killed { pid: 42 },
             Response::Decisions(vec![decision]),
+            Response::Alerts(vec![alert]),
             Response::Policy(Policy::default()),
         ];
         for v in &variants {
@@ -187,6 +202,7 @@ mod tests {
             Command::Status,
             Command::GetPolicy,
             Command::Decisions { limit: 5 },
+            Command::Alerts { limit: 5 },
             Command::Kill { pid: 7 },
             Command::SetPolicy(Policy::default()),
         ];

@@ -8,21 +8,26 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use redoubt_brain::Brain;
-use redoubt_core::{now_ms, Decision, Event, Policy, Verdict};
+use redoubt_core::{now_ms, Alert, Decision, Event, Policy, Verdict};
 use redoubt_ipc::{StatusReport, PROTOCOL_VERSION};
 use tracing::warn;
 
 /// How many recent decisions to retain for `redoubtctl decisions`.
 const RING_CAPACITY: usize = 500;
+/// How many recent MITRE alerts to retain for `redoubtctl alerts`.
+const ALERT_CAPACITY: usize = 500;
 
 pub struct DaemonState {
     brain: Brain,
     baseline_path: PathBuf,
     decisions: VecDeque<Decision>,
+    alerts: VecDeque<Alert>,
     started_ms: u64,
     events_seen: u64,
     denies: u64,
     escalations: u64,
+    /// Technique-tagged alerts raised by the detection engine.
+    alerts_raised: u64,
     /// Processes autonomously killed by the brain in `Enforce` mode.
     auto_kills: u64,
     /// Observations folded in since the baseline was last persisted.
@@ -35,10 +40,12 @@ impl DaemonState {
             brain,
             baseline_path,
             decisions: VecDeque::with_capacity(RING_CAPACITY),
+            alerts: VecDeque::with_capacity(ALERT_CAPACITY),
             started_ms: now_ms(),
             events_seen: 0,
             denies: 0,
             escalations: 0,
+            alerts_raised: 0,
             auto_kills: 0,
             unsaved: 0,
         }
@@ -47,6 +54,23 @@ impl DaemonState {
     /// Record that the brain autonomously terminated a process.
     pub fn record_auto_kill(&mut self) {
         self.auto_kills = self.auto_kills.saturating_add(1);
+    }
+
+    /// Store technique-tagged alerts from the detection engine (newest kept, oldest evicted).
+    pub fn record_alerts(&mut self, new: Vec<Alert>) {
+        for alert in new {
+            self.alerts_raised = self.alerts_raised.saturating_add(1);
+            self.alerts.push_back(alert);
+            if self.alerts.len() > ALERT_CAPACITY {
+                self.alerts.pop_front();
+            }
+        }
+    }
+
+    /// The most recent `limit` alerts, oldest first.
+    pub fn recent_alerts(&self, limit: usize) -> Vec<Alert> {
+        let take = limit.min(self.alerts.len());
+        self.alerts.iter().skip(self.alerts.len() - take).cloned().collect()
     }
 
     /// Run one event through the brain, record the decision, and update counters.
@@ -120,6 +144,7 @@ impl DaemonState {
             decisions_made: self.events_seen,
             denies: self.denies,
             escalations: self.escalations,
+            alerts_raised: self.alerts_raised,
             auto_kills: self.auto_kills,
             baseline_total_launches: baseline.total_launches,
             baseline_confidence: baseline.confidence(),

@@ -37,11 +37,18 @@ backend if linear capacity runs out, and poisoning-hardened online adaptation.
 - Handle `AUTH` events so a `Deny` becomes an actual block — the brain's verdict now enforces.
 - Kick off the Apple `endpoint-security.client` entitlement request; document SIP-dev-mode workflow.
 
-## Phase 2 — Detection depth — v0.3
+## Phase 2 — Detection depth — v0.3 ✅ (free — no entitlement)
 
-- `redoubt-detect`: MITRE ATT&CK (macOS) rule engine — persistence, TCC abuse, dylib/`DYLD` injection,
-  credential access, suspicious spawns.
-- `yara-x` binary scanning; process-lineage and signature enrichment; richer behavioral baselining.
+- ✅ `redoubt-detect`: MITRE ATT&CK (macOS) rule engine — staging-dir execution (T1204),
+  download-and-run (T1059), untrusted/invalid signature (T1553), obfuscated payload names (T1027),
+  LaunchAgent/Daemon (T1543.001/.004) and cron/login-item (T1053/T1547) persistence.
+- ✅ **Real code-signature enrichment via `codesign`** (Apple / Developer-ID / ad-hoc / unsigned /
+  invalid) replacing the path heuristic — the brain now decides on true provenance, which killed the
+  "every Homebrew binary looks unsigned" noise. Verified live.
+- ✅ `yara-x` binary content scanning behind the `yara` feature (off by default — heavy dep; only
+  scans suspect binaries). MITRE alerts surfaced via `redoubtctl alerts` and the `status` counter.
+- Deferred to Phase 1 (needs ESF): TCC abuse, `DYLD_INSERT_LIBRARIES`/dylib injection, credential
+  file-access — these need Endpoint Security signals the poll sensor can't see.
 
 ### Phase 2b — retrain & harden (extends the shipped model above)
 

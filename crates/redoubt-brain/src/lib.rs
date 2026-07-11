@@ -362,6 +362,7 @@ mod tests {
             exe: Some(exe.into()),
             cmd: vec![exe.into()],
             parent_name: parent.map(|s| s.into()),
+            signature: redoubt_core::SignatureStatus::Unknown,
         }))
     }
 

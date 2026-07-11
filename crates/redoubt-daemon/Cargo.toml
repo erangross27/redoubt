@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 redoubt-core = { workspace = true }
 redoubt-brain = { workspace = true }
+redoubt-detect = { workspace = true }
 redoubt-ipc = { workspace = true }
 redoubt-respond = { workspace = true }
 redoubt-sensor-poll = { workspace = true }

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use redoubt_core::{Decision, EnforcementMode, Verdict};
+use redoubt_core::{Alert, Decision, EnforcementMode, Severity, Verdict};
 use redoubt_ipc::{default_socket_path, Client, Command, Response, StatusReport};
 
 #[derive(Parser)]
@@ -33,6 +33,12 @@ enum Cmd {
     Status,
     /// List the brain's most recent allow/deny decisions.
     Decisions {
+        /// How many to show (most recent).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// List the most recent MITRE ATT&CK alerts the detection engine raised.
+    Alerts {
         /// How many to show (most recent).
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -80,6 +86,11 @@ async fn main() -> Result<()> {
         Cmd::Decisions { limit } => {
             if let Response::Decisions(d) = send(&mut client, Command::Decisions { limit }).await? {
                 print_decisions(&d);
+            }
+        }
+        Cmd::Alerts { limit } => {
+            if let Response::Alerts(a) = send(&mut client, Command::Alerts { limit }).await? {
+                print_alerts(&a);
             }
         }
         Cmd::Policy { action } => match action {
@@ -137,6 +148,7 @@ fn print_status(s: &StatusReport) {
     println!("  decisions made  {}", s.decisions_made);
     println!("  denies          {}", s.denies);
     println!("  escalations     {}", s.escalations);
+    println!("  MITRE alerts    {}", s.alerts_raised);
     println!("  auto-kills      {}", s.auto_kills);
     println!(
         "  brain learned   {} launches (confidence {:.0}%)",
@@ -199,6 +211,26 @@ fn print_decisions(decisions: &[Decision]) {
         for reason in &d.reasons {
             println!("        · {reason}");
         }
+    }
+}
+
+fn print_alerts(alerts: &[Alert]) {
+    if alerts.is_empty() {
+        println!("(no alerts yet — trigger some activity and try again)");
+        return;
+    }
+    for a in alerts {
+        let sev = match a.severity {
+            Severity::Critical => "CRIT",
+            Severity::High => "HIGH",
+            Severity::Medium => "MED ",
+            Severity::Low => "LOW ",
+            Severity::Info => "INFO",
+        };
+        let mitre = a.mitre.as_deref().unwrap_or("-");
+        let pid = a.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into());
+        println!("[{sev}] {mitre:<10} {}  (pid {pid})", a.title);
+        println!("        · {}", a.detail);
     }
 }
 

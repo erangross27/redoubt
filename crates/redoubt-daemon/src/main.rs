@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use redoubt_brain::{Brain, HostBaseline, LinearModel};
-use redoubt_core::{Decision, Event, EventKind, Policy, Verdict};
+use redoubt_core::{Alert, Decision, Event, EventKind, Policy, Verdict};
+use redoubt_detect::DetectionEngine;
 use redoubt_ipc::{
     default_socket_path, read_msg, runtime_dir, write_msg, Command, Response,
 };
@@ -69,14 +70,25 @@ async fn main() -> Result<()> {
     let brain = Brain::new(policy.clone(), baseline).with_model(model);
     let state: Shared = Arc::new(Mutex::new(DaemonState::new(brain, baseline_path)));
 
-    // Sensor → brain event loop.
+    // Detection engine: enriches events (real code-signature verdicts) and raises MITRE alerts.
+    let detector = Arc::new(DetectionEngine::new());
+    info!("detection engine ready (codesign enrichment + MITRE rules)");
+
+    // Sensor → detect → brain event loop.
     let self_pid = std::process::id() as i32;
     let mut events = redoubt_sensor_poll::spawn(&policy)?;
     info!(enforcement = ?policy.enforcement, "poll sensor started (process + file watch)");
     let ev_state = state.clone();
+    let ev_detector = detector.clone();
     tokio::spawn(async move {
-        while let Some(event) = events.recv().await {
+        while let Some(mut event) = events.recv().await {
+            // Enrich first (fills real signature status), so both the alerts and the brain's
+            // decision are computed on the truth of the binary's provenance.
+            ev_detector.enrich(&mut event);
             let mut st = ev_state.lock().await;
+            let alerts = ev_detector.detect(&event, &st.policy());
+            log_alerts(&alerts);
+            st.record_alerts(alerts);
             let decision = st.assess(&event);
             log_decision(&event, &decision);
             // The brain acts on its own verdict — autonomous, guardrailed, free of any entitlement.
@@ -144,6 +156,7 @@ async fn dispatch(cmd: Command, state: &Shared) -> Response {
             Response::Ok
         }
         Command::Decisions { limit } => Response::Decisions(state.lock().await.recent(limit)),
+        Command::Alerts { limit } => Response::Alerts(state.lock().await.recent_alerts(limit)),
         Command::Kill { pid } => match redoubt_respond::kill_process(pid) {
             Ok(KillOutcome::Signalled) => {
                 info!(pid, "kill command executed");
@@ -178,6 +191,20 @@ fn autonomous_response(st: &mut DaemonState, event: &Event, decision: &Decision,
             debug!(%why, pid = ?decision.pid, "auto-response held back on a deny");
         }
         AutoResponse::Skip { .. } => {}
+    }
+}
+
+/// Log any MITRE alerts the detection engine raised for an event, tagged with their technique.
+fn log_alerts(alerts: &[Alert]) {
+    for a in alerts {
+        info!(
+            rule = %a.rule_id,
+            mitre = a.mitre.as_deref().unwrap_or("-"),
+            severity = ?a.severity,
+            pid = ?a.pid,
+            "MITRE alert: {}",
+            a.detail
+        );
     }
 }
 

@@ -80,6 +80,8 @@ async fn process_poller(tx: mpsc::Sender<Event>) {
                 exe: proc_.exe().map(|p| p.display().to_string()),
                 cmd: proc_.cmd().to_vec(),
                 parent_name,
+                // Left Unknown here; the daemon's detection engine enriches it before the brain.
+                signature: redoubt_core::SignatureStatus::Unknown,
             };
 
             if tx

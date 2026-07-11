@@ -55,7 +55,20 @@ fn process_features(p: &ProcessInfo, policy: &Policy, baseline: &HostBaseline, f
         0.0
     };
 
-    f.unsigned_or_unknown = if is_trusted_path(&exe) { 0.0 } else { 1.0 };
+    // Prefer a real code-signature verdict (Phase-2 enrichment) when we have one; otherwise fall
+    // back to the path heuristic. This is what stops a developer Mac full of legitimately-unsigned
+    // Homebrew/cargo binaries from all reading as suspicious.
+    f.unsigned_or_unknown = match p.signature.is_untrusted() {
+        Some(true) => 1.0,
+        Some(false) => 0.0,
+        None => {
+            if is_trusted_path(&exe) {
+                0.0
+            } else {
+                1.0
+            }
+        }
+    };
 
     f.parent_is_downloader = match p.parent_name.as_deref() {
         Some(name) if DOWNLOADERS.contains(&name.to_ascii_lowercase().as_str()) => 1.0,

@@ -1,0 +1,20 @@
+[package]
+name = "redoubt-detect"
+description = "Detection depth: MITRE ATT&CK (macOS) rule engine, code-signature/lineage enrichment, and YARA binary scanning that feed the brain and incident correlation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+redoubt-core = { workspace = true }
+tracing = { workspace = true }
+yara-x = { version = "1", optional = true }
+
+[features]
+default = []
+# Pure-Rust YARA content scanning. Off by default: yara-x is a large dependency and scanning is
+# only worthwhile for suspect binaries. Enable with `--features yara`.
+yara = ["dep:yara-x"]

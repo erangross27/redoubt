@@ -89,14 +89,15 @@ The daemon loads the baked-in model by default, or a `~/.redoubt/model.json` ove
 | `redoubt-core` | Shared vocabulary: `Event`, `Features`, `Decision`, `Policy`, `Verdict`. |
 | **`redoubt-brain`** | **The star.** Feature extraction, the adaptive `HostBaseline`, the trained model, the allow/deny decision. |
 | `redoubt-train` | Offline training pipeline that regenerates the shipped, baked-in model. |
+| `redoubt-detect` | Detection depth: real `codesign` enrichment, MITRE ATT&CK rule engine, YARA (`--features yara`). |
 | `redoubt-ipc` | The command protocol (`Command`/`Response`) + local Unix-socket client. One contract, two transports. |
-| `redoubt-respond` | The enforcing hand: `kill` today; quarantine / isolate later. |
+| `redoubt-respond` | The enforcing hand: guardrailed `kill` / autonomous response; quarantine / isolate next. |
 | `redoubt-sensor-poll` | Phase-0 sensor: process launches (`sysinfo`) + file changes (FSEvents), no entitlement. |
-| `redoubt-daemon` | `redoubtd` — wires sensor → brain → socket. |
+| `redoubt-daemon` | `redoubtd` — wires sensor → detect → brain → response → socket. |
 | `redoubtctl` | The local CLI controller. |
 
-Planned crates: `redoubt-sensor-esf` (real-time Endpoint Security), `redoubt-detect` (MITRE rule
-engine + YARA), `redoubt-cloud` (outbound mTLS to the web console).
+Planned crates: `redoubt-sensor-esf` (real-time Endpoint Security — needs the $100 Apple
+entitlement, deferred), `redoubt-cloud` (outbound mTLS to the web console).
 
 ## Documentation
 

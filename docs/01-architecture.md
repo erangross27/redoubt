@@ -37,8 +37,9 @@ them. Both the local CLI and the future cloud console reach it through the same 
 | Poll sensor (process + file) | `redoubt-sensor-poll` | ✅ built |
 | Daemon orchestrator | `redoubt-daemon` (`redoubtd`) | ✅ built |
 | CLI controller | `redoubtctl` | ✅ built |
-| Real-time ESF sensor | `redoubt-sensor-esf` | ⏳ Phase 1 |
-| MITRE rule engine + YARA | `redoubt-detect` | ⏳ Phase 2 |
+| MITRE rule engine + signature enrichment + YARA | `redoubt-detect` | ✅ built |
+| Model training pipeline | `redoubt-train` | ✅ built |
+| Real-time ESF sensor | `redoubt-sensor-esf` | ⏳ Phase 1 (needs $100 Apple entitlement) |
 | Outbound cloud connector | `redoubt-cloud` | ⏳ Phase 4 |
 
 ## Data flow (Phase 0)

@@ -43,6 +43,37 @@ impl Severity {
     }
 }
 
+/// Code-signature status of an executable, as determined by real verification (Phase 2 enrichment
+/// via `codesign`), rather than the Phase-0 path heuristic. `Unknown` means we have not (or could
+/// not) check it, so callers fall back to the path proxy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureStatus {
+    /// Not yet verified — fall back to the path heuristic.
+    #[default]
+    Unknown,
+    /// Signed by Apple (a platform binary).
+    Apple,
+    /// Signed and valid, by a non-Apple developer.
+    SignedValid,
+    /// Has a signature that failed verification (tampered / broken).
+    SignedInvalid,
+    /// No code signature at all (or only ad-hoc). The classic dropped-payload shape.
+    Unsigned,
+}
+
+impl SignatureStatus {
+    /// Whether this status should read as "unsigned or untrusted provenance" for the brain's
+    /// `unsigned_or_unknown` feature. `Unknown` returns `None` so the caller keeps the path proxy.
+    pub fn is_untrusted(self) -> Option<bool> {
+        match self {
+            SignatureStatus::Unknown => None,
+            SignatureStatus::Apple | SignatureStatus::SignedValid => Some(false),
+            SignatureStatus::SignedInvalid | SignatureStatus::Unsigned => Some(true),
+        }
+    }
+}
+
 /// A snapshot of a process at the moment we observed it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessInfo {
@@ -56,6 +87,9 @@ pub struct ProcessInfo {
     /// Name of the parent process, if known — cheap lineage for rules like
     /// "downloader spawned a shell".
     pub parent_name: Option<String>,
+    /// Real code-signature status, filled by Phase-2 enrichment before the brain sees the event.
+    #[serde(default)]
+    pub signature: SignatureStatus,
 }
 
 /// What kind of thing happened on the host.

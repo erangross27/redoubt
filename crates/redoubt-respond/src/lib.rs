@@ -155,6 +155,7 @@ mod tests {
             exe: Some(exe.into()),
             cmd: vec![exe.into()],
             parent_name: None,
+            signature: redoubt_core::SignatureStatus::Unknown,
         }));
         (decision, event)
     }

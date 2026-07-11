@@ -27,12 +27,13 @@ Two consequences shape Redoubt:
 
 | Tactic | Technique (examples) | Phase-0 signal | Planned |
 | --- | --- | --- | --- |
-| Execution | `T1059` command/scripting; `curl \| sh` | `parent_is_downloader`, `from_suspicious_dir` | ESF `EXEC` args, script content |
-| Persistence | `T1543.001/.004` LaunchAgents/Daemons | `is_persistence_write` (plist watch) | plist parsing, `RunAtLoad` inspection |
-| Persistence | `T1547` login items, `T1053` cron/at | — | Phase 2 rules |
+| Execution | `T1059` command/scripting; `curl \| sh` | ✅ downloader-parent rule + `from_suspicious_dir` | ESF `EXEC` args, script content |
+| Execution | `T1204` user execution from staging dir | ✅ `exec_from_suspicious_dir` rule | — |
+| Persistence | `T1543.001/.004` LaunchAgents/Daemons | ✅ `launch_item_persistence` rule (plist watch) | plist parsing, `RunAtLoad` inspection |
+| Persistence | `T1547` login items, `T1053` cron/at | ✅ `scheduled_or_login_persistence` rule | Phase 1 depth |
 | Priv. Esc. | `T1548` sudo/setuid abuse | — | ESF + rule engine |
-| Defense Evasion | `T1027` obfuscated/dropped payloads | `name_entropy`, `path_rarity` | YARA (`yara-x`), entropy on file bytes |
-| Defense Evasion | `T1553` subvert trust controls | `unsigned_or_unknown` (path proxy) | real signature verification |
+| Defense Evasion | `T1027` obfuscated/dropped payloads | ✅ `high_entropy_dropped_payload` + `name_entropy` + YARA content | more YARA rules |
+| Defense Evasion | `T1553` subvert trust controls | ✅ **real `codesign` verdict** (`untrusted_signature` rule) | — |
 | Credential Access | `T1555` keychains, `T1552` files | — | file-access rules, TCC events |
 | Injection | `T1055` `DYLD_INSERT_LIBRARIES`, dylib hijack | — | ESF env/`MMAP` events |
 | C2 / Exfil | `T1071`, `T1041` | — | Network Extension (Phase 3) |
