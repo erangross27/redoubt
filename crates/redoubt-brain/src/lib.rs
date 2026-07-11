@@ -39,6 +39,13 @@ pub const CONFIDENCE_SATURATION: f32 = 500.0;
 /// same binary thousands of times in a tight loop; it now takes wall-clock time, not raw volume.
 pub const LEARN_COOLDOWN_MS: u64 = 5_000;
 
+/// Sliding window over which a burst of suspicious, never-before-seen binaries reads as a
+/// coordinated probing / polymorphic campaign — the fingerprint of an autonomous attacker mutating
+/// its payload every attempt to slip past per-path defenses.
+pub const CAMPAIGN_WINDOW_MS: u64 = 8_000;
+/// Distinct suspicious-novel launches within the window at which campaign pressure begins to ramp.
+pub const CAMPAIGN_MIN: usize = 3;
+
 /// What the baseline remembers about one executable path.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PathStat {
@@ -126,6 +133,78 @@ impl HostBaseline {
     }
 }
 
+/// The base score and explanation for one event, before the host-wide campaign signal is layered on.
+struct Core {
+    base: f32,
+    reasons: Vec<String>,
+    source: DecisionSource,
+    /// A suspicious, never-before-seen binary — the atom of a probing/polymorphic campaign.
+    novel_untrusted: bool,
+}
+
+/// Host-wide probing detector: tracks recent suspicious-novel launches and yields a decaying
+/// "heightened alert" pressure. This is the defense against a *polymorphic* attacker that renames
+/// its payload every attempt — each attempt looks path-fresh, so the per-path poison tell never
+/// accumulates, but the *rate of novel suspicious launches* still betrays the campaign, and no
+/// amount of renaming lowers it.
+///
+/// Honest limit (free / no entitlement): a developer machine that compiles and runs many fresh
+/// unsigned binaries in a burst can also raise this. It contributes *graduated* suspicion, not a
+/// hard block, and decays in seconds; the clean discriminator (build-tool vs. orphan/downloaded
+/// parent lineage) needs ESF process events — Phase 1.
+#[derive(Debug, Clone, Default)]
+struct ThreatMonitor {
+    recent: std::collections::VecDeque<u64>,
+    /// Decaying heightened-alert level in `[0, 0.6]`.
+    level: f32,
+    last_ts: u64,
+}
+
+impl ThreatMonitor {
+    /// Note a suspicious-novel launch at `ts`.
+    fn record(&mut self, ts: u64) {
+        self.recent.push_back(ts);
+        self.prune(ts);
+    }
+
+    fn prune(&mut self, now: u64) {
+        while let Some(&front) = self.recent.front() {
+            if now.saturating_sub(front) > CAMPAIGN_WINDOW_MS {
+                self.recent.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// The current campaign pressure in `[0, 0.6]` and a human explanation when it is active.
+    /// Ratchets up with a burst and decays with a ~30 s half-life, so a detected campaign keeps the
+    /// boundary tight for a short while even between probes.
+    fn pressure(&mut self, now: u64) -> (f32, Option<String>) {
+        self.prune(now);
+        let n = self.recent.len();
+        let burst = if n >= CAMPAIGN_MIN {
+            (((n - (CAMPAIGN_MIN - 1)) as f32) * 0.2).min(0.6)
+        } else {
+            0.0
+        };
+        let dt = now.saturating_sub(self.last_ts);
+        let decay = 0.5f32.powf(dt as f32 / 30_000.0);
+        self.level = (self.level * decay).max(burst);
+        self.last_ts = now;
+        if self.level <= 0.001 {
+            return (0.0, None);
+        }
+        let reason = format!(
+            "{n} suspicious never-before-seen binaries within {}s — coordinated/polymorphic probing \
+             (heightened alert {:.2})",
+            CAMPAIGN_WINDOW_MS / 1000,
+            self.level
+        );
+        (self.level, Some(reason))
+    }
+}
+
 /// The Decision Brain. Owns the policy, the adaptive host baseline, and (optionally) the trained
 /// model, and produces the allow/deny [`Decision`] for every event.
 ///
@@ -137,12 +216,18 @@ pub struct Brain {
     policy: Policy,
     baseline: HostBaseline,
     model: Option<LinearModel>,
+    threat: ThreatMonitor,
 }
 
 impl Brain {
     /// Build a brain from a policy and a (possibly pre-learned) baseline, with no model loaded.
     pub fn new(policy: Policy, baseline: HostBaseline) -> Self {
-        Brain { policy, baseline, model: None }
+        Brain {
+            policy,
+            baseline,
+            model: None,
+            threat: ThreatMonitor::default(),
+        }
     }
 
     /// Attach the trained model (builder style): `Brain::new(p, b).with_model(LinearModel::embedded())`.
@@ -187,8 +272,46 @@ impl Brain {
     /// decision is made; then the event is folded into the baseline so the host keeps adapting.
     pub fn assess(&mut self, event: &Event) -> Decision {
         let features = features::extract(event, &self.policy, &self.baseline);
-        let decision = self.decide(event, &features);
-        // Learn *after* deciding, weighted by how benign the decision was — so the brain never
+        let core = self.score_core(event, &features);
+
+        // Host-wide probing signal. A single stealthy payload (unsigned, in an ordinary directory,
+        // plainly named) can score just under the deny line — and an autonomous attacker will find
+        // that gap, then *mutate its payload every attempt* to dodge the per-path poison tell. The
+        // tell it cannot dodge is the novelty itself: many never-before-seen suspicious binaries in
+        // seconds is a campaign, however each one is named. We fold that host-wide pressure in here;
+        // it decays once the probing stops.
+        if core.novel_untrusted && core.base >= ESCALATE_THRESHOLD {
+            self.threat.record(event.ts_ms);
+        }
+        let (campaign_pressure, campaign_reason) = self.threat.pressure(event.ts_ms);
+
+        let mut reasons = core.reasons;
+        if let Some(r) = campaign_reason {
+            reasons.push(r);
+        }
+        let score = (1.0 - (1.0 - core.base) * (1.0 - campaign_pressure)).clamp(0.0, 1.0);
+        let confidence = self.baseline.confidence();
+        let verdict = if score >= DENY_THRESHOLD {
+            Verdict::Deny
+        } else {
+            Verdict::Allow
+        };
+        let escalate = (ESCALATE_THRESHOLD..DENY_THRESHOLD).contains(&score);
+        if reasons.is_empty() {
+            reasons.push("no strong signals; consistent with the host baseline".into());
+        }
+
+        let decision = Decision {
+            ts_ms: now_ms(),
+            verdict,
+            score,
+            confidence,
+            reasons,
+            source: core.source,
+            escalate,
+            pid: event.pid(),
+        };
+        // Learn *after* deciding, weighted by how benign the final score was — so the brain never
         // teaches itself that something it just flagged is normal.
         self.learn(event, decision.score);
         decision
@@ -211,8 +334,9 @@ impl Brain {
         }
     }
 
-    /// Fuse rules (Tier 0) with the adaptive baseline anomaly score into a verdict.
-    fn decide(&self, event: &Event, f: &Features) -> Decision {
+    /// Fuse rules (Tier 0), the scorer, and the per-path anti-poisoning signal into a *base* score
+    /// and its explanation. The host-wide campaign signal is layered on in [`Brain::assess`].
+    fn score_core(&self, event: &Event, f: &Features) -> Core {
         let mut reasons: Vec<String> = Vec::new();
 
         // Tier 0 — deterministic, explainable rule signals.
@@ -290,30 +414,18 @@ impl Brain {
         // toward 1.0, so a couple of strong indicators (e.g. unsigned + launched from /tmp) push
         // past the deny threshold even when no single one is decisive. A quiet, fully-learned host
         // stays near 0. The rules floor means the model can never talk a known-bad pattern *down*
-        // below what the rules already assert.
-        let score =
+        // below what the rules already assert. The host-wide campaign term is layered on in `assess`.
+        let base =
             (1.0 - (1.0 - rule) * (1.0 - component) * (1.0 - poison_signal)).clamp(0.0, 1.0);
-        let confidence = self.baseline.confidence();
-        let verdict = if score >= DENY_THRESHOLD {
-            Verdict::Deny
-        } else {
-            Verdict::Allow
-        };
-        let escalate = (ESCALATE_THRESHOLD..DENY_THRESHOLD).contains(&score);
 
-        if reasons.is_empty() {
-            reasons.push("no strong signals; consistent with the host baseline".into());
-        }
+        // A suspicious, never-before-seen binary is the atom of a probing/polymorphic campaign.
+        let novel_untrusted = f.unsigned_or_unknown > 0.5 && f.path_rarity > 0.8;
 
-        Decision {
-            ts_ms: now_ms(),
-            verdict,
-            score,
-            confidence,
+        Core {
+            base,
             reasons,
             source,
-            escalate,
-            pid: event.pid(),
+            novel_untrusted,
         }
     }
 }
@@ -369,6 +481,22 @@ mod tests {
     /// A launch at an explicit timestamp, so tests can space observations past the learn cooldown.
     fn launch_at(name: &str, exe: &str, ts_ms: u64) -> Event {
         let mut e = launch(name, exe, None);
+        e.ts_ms = ts_ms;
+        e
+    }
+
+    /// A stealthy probe: unsigned, in an *ordinary* directory, plainly named, and unique per `i`
+    /// (polymorphic — a different path every attempt). Individually it scores under the deny line.
+    fn stealth_probe(i: u32, ts_ms: u64) -> Event {
+        let mut e = Event::new(EventKind::ProcessLaunched(ProcessInfo {
+            pid: 1000 + i as i32,
+            ppid: 1,
+            name: format!("helper{i}"),
+            exe: Some(format!("/opt/app/helper{i}")),
+            cmd: vec![],
+            parent_name: None,
+            signature: redoubt_core::SignatureStatus::Unsigned,
+        }));
         e.ts_ms = ts_ms;
         e
     }
@@ -467,6 +595,35 @@ mod tests {
         let d = last.unwrap();
         assert_eq!(d.verdict, Verdict::Deny, "flagged binary was normalized (score {})", d.score);
         assert!(d.score >= DENY_THRESHOLD, "score eroded to {}", d.score);
+    }
+
+    /// The AI-agent headline: a *polymorphic* attacker that renames its payload every attempt —
+    /// each a fresh unsigned binary in an ordinary directory, individually *under* the deny line —
+    /// is still caught, because the host-wide campaign detector keys on the novelty rate, which
+    /// renaming cannot lower.
+    #[test]
+    fn polymorphic_probing_campaign_is_caught() {
+        let mut brain = Brain::with_defaults().with_model(LinearModel::embedded());
+        // A lone stealthy probe scores under the deny threshold — it would be allowed on its own.
+        let single = brain.assess(&stealth_probe(0, 0));
+        assert_eq!(
+            single.verdict,
+            Verdict::Allow,
+            "a lone stealthy probe should score under deny (score {})",
+            single.score
+        );
+        // The agent now fires a burst of *distinct* fresh payloads within the campaign window.
+        let mut denied = 0;
+        for i in 1..=6 {
+            let d = brain.assess(&stealth_probe(i, (i as u64) * 500));
+            if d.verdict == Verdict::Deny {
+                denied += 1;
+            }
+        }
+        assert!(
+            denied >= 2,
+            "campaign detector should deny the tail of a polymorphic burst (denied {denied}/6)"
+        );
     }
 
     /// Brute-force spamming (many launches inside the cooldown) should *raise* suspicion via the

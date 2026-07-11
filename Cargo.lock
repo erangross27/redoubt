@@ -1929,6 +1929,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "redoubt-redteam"
+version = "0.1.0"
+dependencies = [
+ "redoubt-brain",
+ "redoubt-core",
+ "redoubt-deception",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "redoubt-respond"
 version = "0.1.0"
 dependencies = [

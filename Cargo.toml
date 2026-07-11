@@ -17,6 +17,7 @@ members = [
     "crates/redoubt-daemon",
     "crates/redoubtctl",
     "crates/redoubt-train",
+    "crates/redoubt-redteam",
 ]
 
 [workspace.package]

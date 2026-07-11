@@ -53,6 +53,22 @@ strategist reads as *rotate the secrets, hunt the accessor* — not a payload to
 catches the write side (tampering, ransomware encryption, re-creation) for free; pure credential
 *reads* light up the same wire once Phase 1's ESF file-access sensor exists.
 
+## Machine-speed probing — the polymorphic campaign
+
+An autonomous attacker does not retry the *same* payload; it mutates. A single unsigned binary in an
+ordinary directory with a plain name scores just under the block line, and an agent that has found
+that gap will **rename its payload every attempt** to dodge any per-path defense — each drop looks
+path-fresh, so a per-path poison tell never accumulates. The tell it cannot erase is the **novelty
+rate**: many never-before-seen suspicious binaries in seconds is a campaign, however each one is
+named. The brain keeps a short host-wide window of suspicious-novel launches and turns that rate into
+a decaying "heightened alert" pressure, so the tail of a polymorphic burst is denied and the boundary
+stays tight for a while after. Verified in the agent-vs-agent proving ground (`redoubt-redteam`): a
+static classifier and a naive-adaptive design let all 10 stealth payloads through; Redoubt contained
+the campaign from the third probe. *Honest limit (free):* a developer machine compiling and running
+many fresh unsigned binaries in a burst can also raise this — it contributes graduated suspicion, not
+a hard block, and the clean discriminator (build-tool vs. orphan/downloaded parent lineage) needs ESF
+process events (Phase 1).
+
 ## Attacks against Redoubt itself
 
 - **Baseline poisoning.** The subtlest threat: an attacker who runs their tool quietly and often, or

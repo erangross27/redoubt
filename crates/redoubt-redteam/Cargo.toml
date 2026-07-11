@@ -1,0 +1,20 @@
+[package]
+name = "redoubt-redteam"
+description = "Agent-vs-agent proving ground: an autonomous attacker probes and adapts against three defender architectures; measures who gets in. Uses the real Decision Brain and deception layer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "redoubt-redteam"
+path = "src/main.rs"
+
+[dependencies]
+redoubt-core = { workspace = true }
+redoubt-brain = { workspace = true }
+redoubt-deception = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
