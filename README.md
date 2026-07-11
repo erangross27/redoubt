@@ -1,6 +1,18 @@
+<div align="center">
+
 # Redoubt
 
-**An autonomous endpoint defender — built for a world where the attacker is also an agent.**
+**An autonomous, on-device endpoint defender — built for a world where the attacker is also an agent.**
+
+[![CI](https://github.com/erangross27/redoubt/actions/workflows/ci.yml/badge.svg)](https://github.com/erangross27/redoubt/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%2011-informational)
+![Rust](https://img.shields.io/badge/rust-1.74%2B-orange.svg)
+![Entitlement‑free](https://img.shields.io/badge/runs-free%2C%20no%20cloud%2C%20no%20account-brightgreen.svg)
+
+</div>
+
+---
 
 The threat has changed. An attacker is no longer a human at a keyboard running a known tool; it's a
 fast, adaptive machine that probes, mutates, and moves on its own. Signatures and static rules were
@@ -8,13 +20,22 @@ built for the old world. Redoubt is built for the new one.
 
 Redoubt **decides and acts on its own.** It doesn't wait for a signature update or a human analyst.
 It learns what "normal" looks like on *this* machine, judges every security-relevant event in that
-context, and **neutralizes what doesn't belong** — autonomously, on-device, in microseconds. When it
-runs in enforce mode, it stops the threat itself; no human in the loop.
+context, and **neutralizes what doesn't belong** — autonomously, on-device, in microseconds. In
+enforce mode it stops the threat itself; no human in the loop.
 
 Because its judgment is learned *per endpoint*, an attacker can't pre-compute what Redoubt will flag.
 The uncertainty is the weapon — the *doubt* in Redoubt.
 
----
+## Contents
+
+[What makes it different](#what-makes-it-different) ·
+[The on-device Reasoner](#the-on-device-reasoner-trained-from-scratch) ·
+[Status](#status) ·
+[Install](#install--free-cross-platform-no-account) ·
+[See it work](#see-it-work) ·
+[Workspace](#workspace) ·
+[Documentation](#documentation) ·
+[Changelog](#changelog)
 
 ## What makes it different
 
@@ -22,27 +43,51 @@ The uncertainty is the weapon — the *doubt* in Redoubt.
   the process, quarantines the file — with a guardrailed playbook, not a human waiting to click.
 
 - **It adapts to each machine.** It keeps a live per-host baseline of what's normal *here* and folds
-  every new observation back in. A program routine on this Mac scores low; something never-seen and
+  every new observation back in. A program routine on this host scores low; something never-seen and
   out-of-place scores high. The boundary is learned per endpoint, so it can't be pre-computed around.
 
 - **The intelligence is on-device and ours.** The decision engine runs a compact model *we train and
-  ship inside the binary* (`include_str!`) — no download, no cloud call, no external inference
-  runtime. Every install carries working intelligence and **nothing about your machine ever leaves
-  it.**
+  ship inside the binary* — no download, no cloud call, no external inference runtime. Every install
+  carries working intelligence and **nothing about your machine ever leaves it.**
 
-- **It's fast and explainable.** Every decision comes back with a score, a confidence, and
-  human-readable reasons — the analyst's note — in microseconds, so you can see *why* it acted.
-
-- **It escalates the hard calls.** Ambiguous cases go to an on-device analyst
-  (`redoubt-strategist`, ours — *no cloud LLM*) that names the attack pattern, the objective, the
-  priority, and the recommended actions. It reasons off the hot path; the live defense never blocks
-  on it, and nothing leaves the host.
+- **It reasons about incidents with a model we built from scratch.** A tiny transformer —
+  *every weight ours, trained from zero* on our own security corpus — runs on each incident to name
+  the attack pattern, objective, priority, and response. See below.
 
 - **It's proven against an autonomous attacker.** An attacker agent runs a full kill-chain against
-  Redoubt in `redoubt-redteam` — including a closed-loop adaptive campaign that mutates when it's
-  caught. Redoubt stops it at every stage where signature-era defenders let the mission run.
+  Redoubt in `redoubt-redteam` — including a closed-loop adaptive campaign that mutates when caught.
+  Redoubt stops it at every stage where signature-era defenders let the mission run.
 
----
+## The on-device Reasoner (trained from scratch)
+
+Redoubt ships a small language model that reasons about security incidents — and it is **entirely
+ours**:
+
+- **Trained from zero.** Random weights → trained only on our own self-distilled security corpus. No
+  pretrained model, no Llama/Qwen weights, no cloud, no account.
+- **Tiny and on-device.** 107 K parameters, **429 KB**, baked into the binary. Inference in
+  milliseconds; **no ML framework in the runtime** — a hand-written forward pass over the weights.
+- **Verified, not hand-waved.** The from-scratch trainer's backward pass is checked against numerical
+  gradients, and a parity test guarantees the trainer and runtime compute identical logits.
+- **In the loop.** It runs on every correlated incident and surfaces its independent read alongside
+  the rule-based assessment, which remains the authoritative floor.
+
+```
+cargo run -p redoubt-strategist --example reasoner_demo
+# ── tripped honeytoken ──
+#   pattern:  Credential access — honeytoken tripped   priority: P1   confidence: 0.90
+#   narrative: … · On-device reasoner (trained-from-scratch model) reads this as
+#              "Credential access honeytoken tripped", priority P1, confidence 0.9 —
+#              concurs with the rule-based read.
+```
+
+Design and build log: [`docs/09-ondevice-model.md`](docs/09-ondevice-model.md) ·
+[build checkpoint](docs/09-ondevice-model-checkpoint.md).
+
+> **Honest scope:** it is a *narrow, domain-specific* triage model, not a general chatbot — the
+> deliberate trade-off of training from scratch on a budget. It currently reproduces and generalizes
+> our rule-based expert logic; feeding it hand-authored and real incident data is what will let it
+> eventually exceed those rules.
 
 ## Status
 
@@ -50,25 +95,23 @@ A full vertical slice that runs **free — no Apple entitlement, no cloud accoun
 
 **Working today** (Phases 0, 2, 3, 4, 5):
 
-- Process + file sensing (`sysinfo` + FSEvents/`notify`), no entitlement required
-- The **autonomous, adaptive decision engine**, driven by a self-trained model baked into the binary
-- Real `codesign` provenance + MITRE ATT&CK detection
-- Incident correlation with a guardrailed **autonomous** response playbook
-- An on-device analyst (`redoubt-strategist`) and an outbound cloud connector
-- **Active deception** — credential honeytokens, incl. bait planted among your real
-  `~/.aws` / `~/.ssh` secrets
-- **Self-defense** — tamper detection + force-kill sentinel + ransomware canary
-- **Proactive hunts** — dormant-persistence sweep + coarse C2/exfil beacon detection
-- **Agent-vs-agent proving ground** — an autonomous attacker vs. Redoubt across 7 campaigns
+| Capability | What it does |
+| --- | --- |
+| Sensing | Process launches (`sysinfo`) + file changes (FSEvents/`notify`), no entitlement |
+| Decision engine | Autonomous, adaptive verdict from a self-trained model baked into the binary |
+| Detection | Real `codesign` provenance + MITRE ATT&CK rules |
+| Incidents | Correlation into scored incidents with a guardrailed autonomous response playbook |
+| **Reasoner** | **From-scratch on-device model** naming attack pattern / objective / priority / actions |
+| Deception | Credential honeytokens, incl. bait among your real `~/.aws` / `~/.ssh` secrets |
+| Self-defense | Tamper detection + force-kill sentinel + ransomware canary |
+| Proactive hunts | Dormant-persistence sweep + coarse C2/exfil beacon detection |
+| Proving ground | An autonomous attacker vs. Redoubt across 7 campaigns |
 
 **Runs on macOS, Linux, and Windows 11**, each with a per-user installer.
 
-**On the roadmap:** real-time Endpoint Security via ESF (Phase 1 — needs the $100 Apple
-entitlement), and a deeper on-device reasoning layer to replace today's heuristic analyst. Today's
-"intelligence" is a trained adaptive model plus rules and heuristic triage — genuinely autonomous and
-adaptive, and honestly *not yet* a large-language-model reasoning agent.
-
----
+**On the roadmap:** real-time Endpoint Security via ESF (Phase 1 — needs the $100 Apple entitlement),
+promoting the Reasoner to the primary path as its corpus grows, and native double-click installers
+(`.deb`/`.AppImage`, `.msi`, `.pkg`).
 
 ## Install — free, cross-platform, no account
 
@@ -111,8 +154,6 @@ cargo run -p redoubtctl -- decisions --limit 20
 cargo run -p redoubtctl -- mode enforce   # let Redoubt act autonomously on confident threats
 ```
 
----
-
 ## See it work
 
 Four things you can try in a minute each. All are safe — they simulate an attacker's *own* actions.
@@ -146,8 +187,8 @@ echo 'stolen' >> ~/.redoubt/decoys/aws_credentials   # what an attacker/ransomwa
 
 redoubtctl alerts     # → [CRIT] T1552  Honeytoken accessed …
 redoubtctl incidents  # → #N [OPEN] score 0.90  techniques: T1552
-redoubtctl strategy N # → P1 "Credential access — honeytoken tripped", 90% —
-                      #   rotate the secrets, hunt the accessor (not "quarantine the decoy")
+redoubtctl strategy N # → P1 "Credential access — honeytoken tripped", 90% — rotate the secrets,
+                      #   hunt the accessor  · plus the on-device Reasoner's independent read
 ```
 
 ### 3 · Hunt a foothold planted *before* you installed Redoubt
@@ -177,35 +218,23 @@ cargo run -p redoubt-redteam            # an attacker agent runs 7 campaigns (in
 # → Static classifier  2/7    Naive adaptive  2/7    Redoubt  7/7
 ```
 
----
-
-## Retrain the shipped model
-
-```sh
-cargo run -p redoubt-train               # fits the model, prints accuracy + weights,
-                                         # regenerates crates/redoubt-brain/models/redoubt-model.json
-cargo build -p redoubt-daemon            # the new weights bake into the binary
-```
-
-The daemon loads the baked-in model by default, or a `~/.redoubt/model.json` override if present.
-`redoubtctl status` shows which model is live.
-
----
-
 ## Workspace
 
 | Crate | Role |
 | --- | --- |
 | `redoubt-brain` | The autonomous decision engine: per-host adaptive learning + the trained model that judges each event and decides whether to let it run, act on it, or escalate. |
 | `redoubt-core` | Shared vocabulary: `Event`, `Features`, `Decision`, `Policy`, `Verdict`. |
-| `redoubt-train` | Offline training pipeline that regenerates the shipped, baked-in model. |
+| `redoubt-train` | Offline training pipeline that regenerates the shipped decision model. |
 | `redoubt-detect` | Detection depth: real `codesign` enrichment, MITRE ATT&CK rules, YARA (`--features yara`). |
 | `redoubt-incident` | Correlates alerts + decisions into scored **incidents** with a rationale + playbook trigger. |
-| `redoubt-strategist` | On-device analyst (ours, *no cloud LLM*): names the attack pattern, objective, priority, actions. |
+| `redoubt-strategist` | Tier-2 reasoning: rule-based analysis + the on-device Reasoner (*no cloud LLM*). |
+| **`redoubt-reason`** | **The Reasoner runtime:** our tokenizer, from-scratch transformer, hand-written inference, baked-in weights. |
+| `redoubt-corpus` *(dev)* | Generates the Reasoner's training corpus by self-distilling from the rule-based strategist. |
+| `redoubt-reason-train` *(dev)* | The from-scratch, gradient-checked trainer (pure Rust, no ML framework). |
 | `redoubt-deception` | Active deception: plants credential honeytokens, raises a Critical `T1552` alert when bait is touched. |
-| `redoubt-selfdefense` | Protects the protector: tamper-detects Redoubt's own binary/agent, flags force-kill restarts, ransomware canary. |
-| `redoubt-hunt` | Proactive hunting: sweeps persistence surfaces (T1543/T1547), polls connections for C2/exfil beacons (T1071). |
-| `redoubt-redteam` | Agent-vs-agent proving ground: an autonomous attacker vs. three defender architectures across 7 campaigns. |
+| `redoubt-selfdefense` | Protects the protector: tamper detection, force-kill sentinel, ransomware canary. |
+| `redoubt-hunt` | Proactive hunting: persistence surfaces (T1543/T1547), C2/exfil beacons (T1071). |
+| `redoubt-redteam` | Agent-vs-agent proving ground: an autonomous attacker vs. three defenders across 7 campaigns. |
 | `redoubt-cloud` | Outbound connector — same `Command`/`Response` protocol to a remote control plane (TCP, or TLS via `--features tls`). |
 | `redoubt-ipc` | The command protocol (`Command`/`Response`) + local client. One contract, two transports. |
 | `redoubt-respond` | The autonomous hand: guardrailed `kill` / response; quarantine / isolate next. |
@@ -214,8 +243,6 @@ The daemon loads the baked-in model by default, or a `~/.redoubt/model.json` ove
 | `redoubtctl` | The local CLI controller. |
 
 Planned: `redoubt-sensor-esf` (real-time Endpoint Security — needs the $100 Apple entitlement).
-
----
 
 ## Documentation
 
@@ -228,11 +255,9 @@ Planned: `redoubt-sensor-esf` (real-time Endpoint Security — needs the $100 Ap
 | [`04-roadmap.md`](docs/04-roadmap.md) | Phases and versions. |
 | [`05-command-protocol.md`](docs/05-command-protocol.md) | The agent↔controller contract. |
 | [`06-macos-esf-notes.md`](docs/06-macos-esf-notes.md) | Entitlement, signing, SIP dev mode. |
-| [`07-local-install.md`](docs/07-local-install.md) | **Run it free on your Mac** (monitor vs. enforce). |
-| [`08-packaging.md`](docs/08-packaging.md) | **Install on macOS, Linux, or Windows 11**; the release/CI build pipeline. |
-| [`09-ondevice-model.md`](docs/09-ondevice-model.md) | **The Redoubt Reasoner** — a from-scratch, on-device reasoning model we train ourselves ([build checkpoint](docs/09-ondevice-model-checkpoint.md)). |
-
----
+| [`07-local-install.md`](docs/07-local-install.md) | Run it free on your Mac (monitor vs. enforce). |
+| [`08-packaging.md`](docs/08-packaging.md) | Install on macOS, Linux, or Windows 11; the release/CI build pipeline. |
+| [`09-ondevice-model.md`](docs/09-ondevice-model.md) | The from-scratch Reasoner: design + [build checkpoint](docs/09-ondevice-model-checkpoint.md). |
 
 ## Build & test
 
@@ -242,9 +267,34 @@ cargo test   --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs build + test + clippy on
-macOS, Linux, and Windows for every push — the standing proof the cross-platform code works on all
-three, not just the machine it was written on.
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs build + test + clippy on macOS,
+Linux, and Windows for every push — the standing proof the cross-platform code works on all three,
+not just the machine it was written on.
+
+## Changelog
+
+Dates are development milestones; formal `v*` release tags will follow (see
+[`docs/08-packaging.md`](docs/08-packaging.md)).
+
+### Unreleased
+
+- **On-device Reasoner** — a from-scratch 107 K-param transformer, trained on-device on a
+  self-distilled corpus, baked into the binary, running on every incident with a hand-written Rust
+  forward pass and a gradient-checked trainer *(2026-07-11)*.
+- **Cross-platform packaging & CI** — per-user installers for macOS / Linux / Windows 11, plus a
+  release pipeline building self-contained packages and CI proving build + test + clippy on all three
+  OSes *(2026-07-11)*.
+- **Proactive hunts** — dormant-persistence sweep (T1543/T1547) and coarse C2/exfil beacon detection
+  (T1071).
+- **Active deception** — credential honeytokens, incl. bait planted among real `~/.aws`/`~/.ssh`
+  secrets, with content-hash tripwires.
+- **Self-defense** — binary/agent tamper detection, force-kill sentinel, ransomware mass-modification
+  canary.
+- **Agent-vs-agent proving ground** — an autonomous attacker across 7 campaigns (incl. a closed-loop
+  adaptive kill-chain) vs. three defender architectures.
+- **Autonomous response** — guardrailed detect-and-kill in enforce mode (`kill(2)`, entitlement-free).
+- **Foundational slice** — Phase-0 sensing, the adaptive decision engine with a self-trained baked-in
+  model, `codesign` + MITRE detection, incident correlation, on-device Tier-2 strategist.
 
 ## License
 
