@@ -21,6 +21,7 @@ members = [
     "crates/redoubt-train",
     "crates/redoubt-redteam",
     "crates/redoubt-corpus",
+    "crates/redoubt-reason",
 ]
 
 [workspace.package]
@@ -42,6 +43,7 @@ redoubt-strategist = { path = "crates/redoubt-strategist" }
 redoubt-deception = { path = "crates/redoubt-deception" }
 redoubt-selfdefense = { path = "crates/redoubt-selfdefense" }
 redoubt-hunt = { path = "crates/redoubt-hunt" }
+redoubt-reason = { path = "crates/redoubt-reason" }
 redoubt-cloud = { path = "crates/redoubt-cloud" }
 redoubt-respond = { path = "crates/redoubt-respond" }
 redoubt-sensor-poll = { path = "crates/redoubt-sensor-poll" }

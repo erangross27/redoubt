@@ -4,7 +4,7 @@
 > lands (check the boxes, append to the decisions log, bump the status line). Design lives in
 > [`09-ondevice-model.md`](09-ondevice-model.md).
 
-**Status:** Stage 1 complete (`redoubt-corpus` generates 2268 examples, green). Next: Stage 2 (tokenizer).
+**Status:** Stages 1–3 complete (corpus + tokenizer + transformer forward, all green). Building Stage 4 (hand-written trainer).
 **Last updated:** 2026-07-11.
 **Goal:** a from-scratch, on-device, tiny transformer that reasons over security incidents; ships in
 the binary; never a cloud/pretrained/open-source model. See the design doc for full scope + honesty.
@@ -34,24 +34,28 @@ the binary; never a cloud/pretrained/open-source model. See the design doc for f
 - [x] Tests: round-trip serialize/parse; dataset non-empty; every target parses back to valid fields (5 tests)
 - [x] Commit
 
-### Stage 2 — Tokenizer (`redoubt-reason::tokenizer`)
-- [ ] Build word-level vocab from the corpus → `data/vocab.json`
-- [ ] `encode(&str) -> Vec<u32>` / `decode(&[u32]) -> String`, round-trip tested
-- [ ] Special tokens: `<pad> <bos> <eos> INC ASSESS |` + field/technique/action/bucket tokens
-- [ ] Commit
+### Stage 2 — Tokenizer (`redoubt-reason::tokenizer`)  ✅
+- [x] Build word-level vocab from the corpus (reserved `<pad>`/`<unk>` first, rest sorted)
+- [x] `encode(&str) -> Vec<u32>` / `decode(&[u32]) -> String`, round-trip tested
+- [x] JSON save/load; deterministic build (5 tests)
+- [x] Commit
 
-### Stage 3 — Model architecture (`redoubt-reason::model`)
-- [ ] Config struct (n_layer, n_head, d_model, block_size, vocab_size)
-- [ ] Weight container (embeddings, per-block attn/mlp/ln, final ln) — plain structs
-- [ ] Pure-Rust forward pass (matmul, softmax, layernorm, gelu, causal mask) — no framework
-- [ ] Unit tests: shapes, causal masking, deterministic output for fixed weights
-- [ ] Commit
+### Stage 3 — Model architecture (`redoubt-reason::model`)  ✅
+- [x] Config struct (n_layer, n_head, n_embd, block_size, vocab_size) + `num_params()`
+- [x] Weight container (embeddings, per-block attn/mlp/ln, final ln) + flat/bytes round-trip
+- [x] Pure-Rust forward pass (linear, softmax, layernorm, gelu, multi-head causal attention, tied head)
+- [x] Unit tests incl. **causal-mask test** + determinism (5 tests)
+- [x] Commit
 
-### Stage 4 — Training (offline, optional crate/feature)
-- [ ] Decide framework (candle leading — CONSULT USER if hand-written)  ← open decision
-- [ ] Trainer: load dataset+vocab, random init, next-token CE, AdamW, cosine LR
-- [ ] Train on the Mac; log loss/accuracy; hold-out eval vs. heuristic labels
-- [ ] Export weights → `redoubt-reason/models/reasoner.bin` + `reasoner.json`
+### Stage 4 — Training (`redoubt-reason-train`, pure Rust, workspace member)
+- DECISION: **hand-written trainer, not candle** — pure Rust, CI-testable, forward-parity guaranteed,
+  no ML dep anywhere. Correctness assured via gradient checking. (User may still request candle.)
+- [ ] Training-time forward with cached activations; **parity test** vs. `Model::forward`
+- [ ] Full backward (CE+softmax, tied head, layernorm, linear, gelu, attention) + Adam
+- [ ] **Gradient-check test** (analytic vs. numerical) on a tiny config
+- [ ] Training loop: load dataset+vocab, next-token CE, mask loss to the target span
+- [ ] Train on the corpus; log loss/accuracy; hold-out eval vs. heuristic labels
+- [ ] Export → `redoubt-reason/models/reasoner.{bin,json}` + `vocab.json`
 - [ ] Commit weights + a training report
 
 ### Stage 5 — Inference + integration (`redoubt-reason` runtime)

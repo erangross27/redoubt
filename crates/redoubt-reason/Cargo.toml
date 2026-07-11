@@ -1,0 +1,18 @@
+[package]
+name = "redoubt-reason"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# The Redoubt Reasoner runtime (see docs/09-ondevice-model.md): our own tokenizer, a from-scratch
+# transformer, and a hand-written pure-Rust forward pass over weights baked into the binary. NO ML
+# framework dependency at runtime — training (candle) lives in the separate, non-member
+# redoubt-reason-train crate.
+
+[dependencies]
+redoubt-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
