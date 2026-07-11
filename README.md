@@ -33,6 +33,7 @@ The uncertainty is the weapon — the *doubt* in Redoubt.
 [What makes it different](#what-makes-it-different) ·
 [The on-device Reasoner](#the-on-device-reasoner-trained-from-scratch) ·
 [Status](#status) ·
+[Open core](#open-core--free-engine-commercial-prevention-tier) ·
 [Install](#install--free-cross-platform-no-account) ·
 [See it work](#see-it-work) ·
 [Workspace](#workspace) ·
@@ -114,6 +115,28 @@ A full vertical slice that runs **free — no Apple entitlement, no cloud accoun
 **On the roadmap:** real-time Endpoint Security via ESF (Phase 1 — needs the $100 Apple entitlement),
 promoting the Reasoner to the primary path as its corpus grows, and native double-click installers
 (`.deb`/`.AppImage`, `.msi`, `.pkg`).
+
+## Open core — free engine, commercial prevention tier
+
+**The Redoubt engine is free and open source (MIT), and stays that way.** Everything documented
+above — sensing, the adaptive decision brain, `codesign` + MITRE detection, incident correlation,
+the from-scratch on-device Reasoner, deception, self-defense, proactive hunts, and autonomous
+detect-and-kill response — you can run, read, fork, and ship at no cost, on macOS, Linux, and
+Windows. That's the whole product for an individual, a researcher, or a builder.
+
+**Redoubt Pro** *(planned, commercial)* is the layer an organization pays for. It doesn't gate the
+open core — it adds what a fleet needs:
+
+| Redoubt (free, OSS) | Redoubt Pro (planned) |
+| --- | --- |
+| Detect-and-kill *after* a process starts | **Real-time prevention** — block *before* execution via signed Apple Endpoint Security (ESF) |
+| Single-endpoint, local CLI | **Fleet console** — policy, telemetry, and response across many endpoints from one place |
+| Community detections + the shipped model | **Managed detections & model updates** + a support SLA |
+| Best-effort, community | **Priced support & onboarding** |
+
+The free tier is the credibility and the community; Pro is prevention and management at scale. If
+your organization would use the Pro tier, open a
+[GitHub issue](https://github.com/erangross27/redoubt/issues) to start the conversation.
 
 ## Install — free, cross-platform, no account
 
