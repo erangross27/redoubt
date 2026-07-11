@@ -11,7 +11,7 @@
 //! baseline diverges per endpoint, an attacker cannot pre-compute the decision boundary — the
 //! adaptivity is the point (the "doubt" in Redoubt).
 //!
-//! Later phases slot a self-trained model (loaded via `tract`, Phase 2b) and a cloud strategist
+//! Later phases slot a self-trained model (loaded via `tract`, Phase 2b) and an on-device strategist
 //! (Tier 2) into the same [`Decision`] contract without changing anyone downstream.
 
 use std::collections::HashMap;

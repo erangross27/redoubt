@@ -12,7 +12,7 @@
   │ cloud      │ ◀──────┼── └─────────┘     └───────────┬───────────┘     └──────────┘            │
   │ connector  │  (out) │                     escalate  │ (uncertain)                             │
   │ (outbound) │        │                               ▼                                         │
-  └────────────┘        │                        Tier-2 strategist (cloud LLM, off hot path)      │
+  └────────────┘        │                 Tier-2 strategist (on-device small model, off hot path)  │
                         │   ┌───────────────────────────────────────────────────────────────┐    │
                         │   │  IPC / command bus  —  ONE protocol (Command / Response)        │    │
                         │   └───────────────────────────────┬───────────────────────────────┘    │

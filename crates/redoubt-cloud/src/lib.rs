@@ -1,0 +1,247 @@
+//! # Outbound cloud connector (Phase 4)
+//!
+//! The endpoint never listens on the internet — it **dials out**. This connector opens an outbound
+//! connection to a control plane and then speaks the **exact same [`Command`]/[`Response`]
+//! vocabulary** the local Unix socket does: the cloud sends `Command`s (status, kill, set-policy,
+//! isolate-later) and the agent replies with `Response`s, and the agent also pushes periodic
+//! telemetry upstream. Because [`serve`] runs over any `AsyncRead + AsyncWrite`, plain TCP today and
+//! rustls TLS (the `tls` feature) tomorrow are the same code path — "commands from the web" is true
+//! by construction, and the web console is a drop-in second controller alongside `redoubtctl`.
+//!
+//! What the connector deliberately does *not* contain: any detection or decision logic. It is pure
+//! transport. The `handler` it is given is the daemon's own command dispatch, so the cloud drives
+//! the identical engine the CLI does.
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use redoubt_ipc::{read_msg, write_msg, Command, Response, StatusReport};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::net::TcpStream;
+use tracing::{info, warn};
+
+pub mod identity;
+pub use identity::AgentIdentity;
+
+#[cfg(feature = "tls")]
+pub mod tls;
+
+/// How often the agent pushes an unsolicited telemetry heartbeat upstream.
+pub const HEARTBEAT: Duration = Duration::from_secs(30);
+/// Reconnect backoff bounds when the control-plane link drops.
+const BACKOFF_MIN: Duration = Duration::from_secs(2);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+/// Configuration for the outbound link.
+#[derive(Debug, Clone)]
+pub struct CloudConfig {
+    /// `host:port` of the control plane to dial.
+    pub endpoint: String,
+    /// TLS server name (defaults to the host part of `endpoint`). Only used with the `tls` feature.
+    pub server_name: Option<String>,
+    /// Where the persisted agent identity lives.
+    pub identity_path: PathBuf,
+}
+
+impl CloudConfig {
+    /// Build a config from an endpoint and the runtime directory (for the identity file).
+    pub fn new(endpoint: impl Into<String>, runtime_dir: &Path) -> Self {
+        CloudConfig {
+            endpoint: endpoint.into(),
+            server_name: None,
+            identity_path: runtime_dir.join("identity.json"),
+        }
+    }
+}
+
+/// Agent → control-plane messages.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "up", content = "data", rename_all = "snake_case")]
+pub enum Upstream {
+    /// Sent once on connect: who this agent is (enrollment identity).
+    Hello(AgentIdentity),
+    /// A reply to a `Command` the control plane sent.
+    Reply(Response),
+    /// An unsolicited telemetry heartbeat.
+    Telemetry(StatusReport),
+}
+
+/// Control-plane → agent messages.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "down", content = "data", rename_all = "snake_case")]
+pub enum Downstream {
+    /// A command to execute against the local engine — the same `Command` the CLI sends.
+    Command(Command),
+}
+
+/// Run the connector against an already-established stream, until the peer disconnects or errors.
+///
+/// `handler` is the daemon's command dispatch: it receives each `Command` from the control plane and
+/// returns the `Response`. The same handler is used to source telemetry (a periodic `Status`), so
+/// the connector needs nothing but the dispatch it is handed.
+pub async fn serve<S, F, Fut>(stream: S, identity: AgentIdentity, handler: F) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: Fn(Command) -> Fut,
+    Fut: Future<Output = Response>,
+{
+    let (rd, mut wr) = tokio::io::split(stream);
+    let mut rd = BufReader::new(rd);
+
+    // Announce ourselves (enrollment identity) before anything else.
+    write_msg(&mut wr, &Upstream::Hello(identity.clone())).await?;
+    info!(agent = %identity.agent_id, "cloud link established; sent hello");
+
+    let mut heartbeat = tokio::time::interval(HEARTBEAT);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    heartbeat.tick().await; // consume the immediate first tick so telemetry starts one period in
+
+    loop {
+        tokio::select! {
+            incoming = read_msg::<_, Downstream>(&mut rd) => {
+                match incoming? {
+                    Some(Downstream::Command(cmd)) => {
+                        let response = handler(cmd).await;
+                        write_msg(&mut wr, &Upstream::Reply(response)).await?;
+                    }
+                    None => {
+                        info!("control plane closed the link");
+                        return Ok(());
+                    }
+                }
+            }
+            _ = heartbeat.tick() => {
+                if let Response::Status(s) = handler(Command::Status).await {
+                    write_msg(&mut wr, &Upstream::Telemetry(s)).await?;
+                }
+            }
+        }
+    }
+}
+
+/// Dial the control plane over plain TCP and [`serve`] until disconnect, reconnecting forever with
+/// exponential backoff. This is the loop the daemon spawns when a cloud endpoint is configured.
+///
+/// (With the `tls` feature, [`tls::connect_and_serve`] is the mTLS equivalent over the identical
+/// [`serve`] core.)
+pub async fn connect_and_serve<F, Fut>(config: CloudConfig, handler: F)
+where
+    F: Fn(Command) -> Fut + Clone,
+    Fut: Future<Output = Response>,
+{
+    let identity = AgentIdentity::load_or_create(&config.identity_path);
+    let mut backoff = BACKOFF_MIN;
+
+    loop {
+        match TcpStream::connect(&config.endpoint).await {
+            Ok(stream) => {
+                info!(endpoint = %config.endpoint, "connected to control plane");
+                backoff = BACKOFF_MIN; // reset on a successful connect
+                if let Err(e) = serve(stream, identity.clone(), handler.clone()).await {
+                    warn!(error = %e, "cloud link error");
+                }
+            }
+            Err(e) => warn!(endpoint = %config.endpoint, error = %e, "cloud connect failed"),
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(BACKOFF_MAX);
+    }
+}
+
+/// Connect once over plain TCP and serve (no reconnect) — used by tests and simple embeddings.
+pub async fn connect_once<F, Fut>(endpoint: &str, identity: AgentIdentity, handler: F) -> Result<()>
+where
+    F: Fn(Command) -> Fut,
+    Fut: Future<Output = Response>,
+{
+    let stream = TcpStream::connect(endpoint)
+        .await
+        .with_context(|| format!("connecting to {endpoint}"))?;
+    serve(stream, identity, handler).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redoubt_core::Policy;
+    use redoubt_ipc::PROTOCOL_VERSION;
+    use tokio::net::TcpListener;
+
+    /// A canned command handler standing in for the daemon's dispatch.
+    async fn fake_dispatch(cmd: Command) -> Response {
+        match cmd {
+            Command::Status => Response::Status(StatusReport {
+                protocol_version: PROTOCOL_VERSION,
+                agent_version: "test".into(),
+                uptime_ms: 1,
+                sensor: "poll".into(),
+                model_id: Some("redoubt-linear-v1".into()),
+                enforcement: "monitor".into(),
+                events_seen: 5,
+                decisions_made: 5,
+                denies: 1,
+                escalations: 2,
+                alerts_raised: 3,
+                incidents: 1,
+                auto_kills: 0,
+                baseline_total_launches: 10,
+                baseline_confidence: 0.1,
+            }),
+            Command::Kill { pid } => Response::Killed { pid },
+            Command::GetPolicy => Response::Policy(Policy::default()),
+            _ => Response::Ok,
+        }
+    }
+
+    /// The end-to-end property of Phase 4: a *cloud controller* on the other end of a TCP socket
+    /// drives the agent with the same `Command`s the CLI uses, and gets the same `Response`s — plus
+    /// an unsolicited hello. This proves one protocol over a second (network) transport.
+    #[tokio::test]
+    async fn cloud_controller_drives_agent_over_tcp() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // Agent side: dial out and serve using the fake dispatch.
+        let agent = tokio::spawn(async move {
+            let id = AgentIdentity {
+                agent_id: "agent-test".into(),
+                enrolled_ms: 1,
+            };
+            let _ = connect_once(&addr.to_string(), id, fake_dispatch).await;
+        });
+
+        // Control-plane side: accept, read hello, then drive the agent.
+        let (stream, _) = listener.accept().await.unwrap();
+        let (rd, mut wr) = tokio::io::split(stream);
+        let mut rd = BufReader::new(rd);
+
+        // 1) hello arrives first.
+        let hello: Upstream = read_msg(&mut rd).await.unwrap().unwrap();
+        assert!(matches!(hello, Upstream::Hello(id) if id.agent_id == "agent-test"));
+
+        // 2) send Status, expect a Status reply.
+        write_msg(&mut wr, &Downstream::Command(Command::Status)).await.unwrap();
+        let reply: Upstream = read_msg(&mut rd).await.unwrap().unwrap();
+        match reply {
+            Upstream::Reply(Response::Status(s)) => assert_eq!(s.alerts_raised, 3),
+            other => panic!("expected status reply, got {other:?}"),
+        }
+
+        // 3) send Kill, expect Killed — the command→action path, now driven from the cloud.
+        write_msg(&mut wr, &Downstream::Command(Command::Kill { pid: 4242 }))
+            .await
+            .unwrap();
+        let reply: Upstream = read_msg(&mut rd).await.unwrap().unwrap();
+        assert!(matches!(reply, Upstream::Reply(Response::Killed { pid: 4242 })));
+
+        // Close the socket so the agent's read hits EOF and serve() returns. Both split halves must
+        // drop — with tokio::io::split the underlying socket stays open until the last half is gone,
+        // so dropping only the writer would leave the agent blocked on read forever.
+        drop(wr);
+        drop(rd);
+        let _ = agent.await;
+    }
+}

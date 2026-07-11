@@ -141,5 +141,6 @@ reproducible.
 - **Online adaptation, hardened (built).** `learn()` is trust-weighted, rate-limited, and turns
   rapid familiarization into rising suspicion — see above. Still ahead: discount the low-confidence
   bootstrap window and add per-path decay caps for the fully-benign-looking case.
-- **Tier-2 strategist.** Escalated cases go to a cloud LLM that reasons about the incident, writes
-  the specialist-grade explanation, and proposes new rules/features. Always off the hot path.
+- **Tier-2 strategist.** Escalated cases go to an **on-device** small model (open-source, or one we
+  build ourselves — never a paid cloud API) that reasons about the incident, writes the
+  specialist-grade explanation, and proposes new rules/features. Always off the hot path.

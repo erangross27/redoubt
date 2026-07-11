@@ -30,13 +30,14 @@ verdict, cannot know which of its moves trips the wire — it must operate under
    and returns allow/deny + confidence + reasons.
 4. **Respond** — act on the verdict (kill now; quarantine / isolate later) and explain why.
 5. **Learn** — fold the observation into the host baseline so the boundary keeps personalising.
-6. **Escalate** — hand genuinely ambiguous cases to a Tier-2 cloud strategist (an LLM) that reasons
-   about them off the hot path and can propose new rules or features.
+6. **Escalate** — hand genuinely ambiguous cases to a Tier-2 strategist — a **small model that runs
+   on-device** (open-source, or one we build ourselves; never a paid cloud API) — that reasons about
+   them off the hot path and can propose new rules or features.
 
 ## Design commitments
 
 - **The brain is on-device and always runs.** No network round-trip is required to make a decision.
-  The cloud strategist is an enhancement for hard cases, never a dependency for the common ones.
+  The on-device strategist is an enhancement for hard cases, never a dependency for the common ones.
 - **Fast enough for the hot path.** The eventual enforcement point is an Endpoint Security `AUTH`
   callback, which blocks the OS until Redoubt answers. That budget is microseconds — which is why
   the core is Rust and the hot-path brain is a compact feature-vector model, never an LLM.

@@ -1,0 +1,28 @@
+[package]
+name = "redoubt-cloud"
+description = "Outbound cloud connector — dials a remote control plane and speaks the same Command/Response protocol as the local socket, so a web console is a drop-in second controller."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+redoubt-core = { workspace = true }
+redoubt-ipc = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+# TLS transport deps. rustls uses the pure-Rust `ring` provider (not the default aws-lc-rs, which
+# needs a C toolchain), keeping the optional TLS build lean and dependency-light.
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
+webpki-roots = { version = "0.26", optional = true }
+
+[features]
+default = []
+# Outbound TLS transport via rustls. The connector is transport-generic; this adds a TLS entrypoint.
+tls = ["dep:tokio-rustls", "dep:rustls", "dep:webpki-roots"]

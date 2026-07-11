@@ -73,14 +73,32 @@ backend if linear capacity runs out, and poisoning-hardened online adaptation.
 - Deferred (needs privilege/entitlement): per-process network isolation (Network Extension / `pf`)
   — the LaunchAgent runs unprivileged, so true network isolation waits on Phase 1/root.
 
-## Phase 4 — Cloud command & control — v0.5 → v1.0
+## Phase 4 — Cloud command & control — v0.5 → v1.0 ✅ connector built (free)
 
-- `redoubt-cloud`: outbound mTLS; receives the same `Command`s (isolate, set-policy, kill), pushes
-  telemetry/alerts. Enrollment + fleet identity.
-- Web dashboard (any stack) speaking the protocol → a drop-in second controller alongside `redoubtctl`.
+- ✅ `redoubt-cloud`: an **outbound** connector that dials the control plane and speaks the *same*
+  `Command`/`Response` vocabulary as the local socket. The cloud sends `Command`s (status, kill,
+  set-policy, …) and the agent replies + pushes periodic telemetry; the endpoint never listens
+  inbound. Reconnects with exponential backoff. `serve()` is transport-generic — plain TCP and
+  rustls TLS (the `tls` feature, pure-Rust `ring` backend) are the identical code path.
+- ✅ Enrollment / fleet identity: a stable `AgentIdentity` minted and persisted on first connect,
+  presented in the `Hello` frame. (Production: bind it to an mTLS client cert issued at enrollment.)
+- ✅ Daemon integration: set `REDOUBT_CLOUD_ENDPOINT=host:port` and redoubtd dials out, wiring the
+  cloud to its own command dispatch — so the cloud drives the identical engine the CLI does.
+- ✅ Verified: a mock control plane over TCP drives the agent with `Status` and `Kill` and gets the
+  matching replies plus the enrollment hello — one protocol, second transport, proven.
+- Remaining for v1.0: a real control-plane service + mTLS PKI (client-cert enrollment), and a web
+  dashboard speaking the protocol → a drop-in second controller alongside `redoubtctl`.
 
-## Phase 5 — Tier-2 strategist & active deception — v1.x
+## Phase 5 — On-device strategist & active deception — v1.x
 
-- Cloud LLM triages escalated incidents, writes the specialist explanation, proposes rules/features.
+**Constraint: the strategist runs on-device — a small open-source model, or (better) one we build
+and train ourselves. No paid cloud LLM API.** It stays free to run, self-owned, and never phones
+out — the same stance as the rest of Redoubt.
+
+- Tier-2 strategist that reasons over escalated incidents, writes the specialist explanation, and
+  proposes rules/features. Preferred: (1) our own small purpose-built model trained on Redoubt's own
+  incident/feature data (extends the baked-in `redoubt-train` philosophy); (2) a small open-source
+  LLM embedded on-device (e.g. `candle` or a compact GGUF model like Qwen2.5-0.5B/1.5B, Phi,
+  TinyLlama) shipped in the install package. Optional and off the hot path.
 - Active deception: honeytokens and decoys so a red team cannot tell which artifact is a trap —
   turning the defender's uncertainty advantage into the attacker's minefield.

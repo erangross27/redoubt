@@ -105,6 +105,20 @@ async fn main() -> Result<()> {
         warn!("sensor stream ended");
     });
 
+    // Optional outbound cloud control plane. When REDOUBT_CLOUD_ENDPOINT is set, dial out and let
+    // the cloud drive the *same* command dispatch the local socket uses — the web console becomes a
+    // second controller with no new engine code. The endpoint never listens inbound.
+    if let Ok(endpoint) = std::env::var("REDOUBT_CLOUD_ENDPOINT") {
+        let cfg = redoubt_cloud::CloudConfig::new(endpoint.clone(), &runtime);
+        let cloud_state = state.clone();
+        let handler = move |cmd: Command| {
+            let state = cloud_state.clone();
+            async move { dispatch(cmd, &state).await }
+        };
+        info!(endpoint = %endpoint, "cloud connector enabled (outbound control plane)");
+        tokio::spawn(redoubt_cloud::connect_and_serve(cfg, handler));
+    }
+
     // Command socket.
     let _ = std::fs::remove_file(&socket_path); // clear a stale socket from a previous run
     let listener = UnixListener::bind(&socket_path)?;

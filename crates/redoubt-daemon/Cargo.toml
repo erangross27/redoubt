@@ -17,6 +17,7 @@ redoubt-core = { workspace = true }
 redoubt-brain = { workspace = true }
 redoubt-detect = { workspace = true }
 redoubt-incident = { workspace = true }
+redoubt-cloud = { workspace = true }
 redoubt-ipc = { workspace = true }
 redoubt-respond = { workspace = true }
 redoubt-sensor-poll = { workspace = true }
