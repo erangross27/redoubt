@@ -1968,6 +1968,7 @@ dependencies = [
  "redoubt-brain",
  "redoubt-core",
  "redoubt-deception",
+ "redoubt-hunt",
  "redoubt-selfdefense",
  "serde",
  "serde_json",

@@ -17,5 +17,6 @@ redoubt-core = { workspace = true }
 redoubt-brain = { workspace = true }
 redoubt-deception = { workspace = true }
 redoubt-selfdefense = { workspace = true }
+redoubt-hunt = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

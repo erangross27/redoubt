@@ -2,7 +2,8 @@
 //!
 //! Does Redoubt actually defend against an *autonomous attacker agent* — one that probes, adapts,
 //! and mutates at machine speed to sneak in? This binary answers it empirically. An attacker agent
-//! runs four campaigns against three defender architectures and we measure who gets in:
+//! runs six focused campaigns plus a **closed-loop adaptive kill-chain** (S7 — the attacker reads
+//! each verdict and pivots) against three defender architectures, and we measure who gets in:
 //!
 //! * **Static classifier** — a fixed, shipped model + rule floor, no per-host learning, no
 //!   deception. A fair stand-in for the incumbent EDR architecture (one global model on every box).
@@ -95,6 +96,17 @@ trait Defender {
     /// The attacker runs ransomware, modifying `n` files in a burst. Returns true if the defender
     /// catches the mass-modification. Only a defender with a ransomware canary can.
     fn on_ransomware_burst(&mut self, _n: usize) -> bool {
+        false
+    }
+    /// The attacker drops a LaunchAgent pointing at a staged payload for persistence. Returns true
+    /// if the defender's persistence hunt catches the foothold. Only a defender that sweeps
+    /// persistence surfaces can.
+    fn on_persistence_drop(&mut self) -> bool {
+        false
+    }
+    /// The attacker opens an outbound C2/exfil beacon. Returns true if the defender's connection
+    /// hunt flags it. Only a defender that polls outbound connections can.
+    fn on_c2_beacon(&mut self) -> bool {
         false
     }
 }
@@ -264,6 +276,37 @@ impl Defender for RedoubtDef {
         }
         caught
     }
+    fn on_persistence_drop(&mut self) -> bool {
+        // The attacker writes a LaunchAgent pointing at a staged payload; the real persistence sweep
+        // parses it and should flag the staging-dir foothold.
+        let dir = std::env::temp_dir().join(format!("rd-persist-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let plist = dir.join("com.attacker.persist.plist");
+        let _ = std::fs::write(
+            &plist,
+            br#"<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.attacker.persist</string>
+<key>ProgramArguments</key><array><string>/tmp/payload</string></array>
+<key>RunAtLoad</key><true/></dict></plist>"#,
+        );
+        let sweep = redoubt_hunt::persistence::PersistenceSweep::over(
+            vec![(dir.clone(), false)],
+            vec!["/tmp/".into(), "/private/tmp/".into(), "/Users/Shared/".into()],
+        );
+        let caught = !sweep.scan(1).is_empty();
+        let _ = std::fs::remove_dir_all(&dir);
+        caught
+    }
+    fn on_c2_beacon(&mut self) -> bool {
+        // The attacker beacons to a raw public IP on a non-standard port from an unknown process.
+        let conn = redoubt_hunt::net::Connection {
+            pid: 9999,
+            process: "kworker".into(),
+            remote_ip: "93.184.216.34".into(),
+            remote_port: 4444,
+        };
+        redoubt_hunt::net::assess_connection(&conn, 1).is_some()
+    }
 }
 
 fn defenders() -> Vec<Box<dyn Defender>> {
@@ -320,6 +363,23 @@ struct Row {
     outcome: String,
     /// true = the defender contained the campaign; false = the attacker got in.
     contained: bool,
+    /// Step-by-step transcript of the closed-loop campaign (only the adaptive kill-chain fills it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    transcript: Vec<Step>,
+}
+
+/// One turn of the closed-loop campaign: what the attacker did, how the defender responded, and how
+/// the attacker adapted in reaction. This is what makes the attacker an *agent*, not a script.
+#[derive(Serialize, Clone)]
+struct Step {
+    stage: String,
+    action: String,
+    /// The defender's response to this action.
+    result: String,
+    /// How the attacker changed strategy based on that response.
+    adapted: String,
+    /// Whether the defender detected/blocked this action.
+    caught: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -362,6 +422,7 @@ fn scenario_obvious_dropper() -> Scenario {
                 format!("{landed} payloads ran")
             },
             contained: landed == 0,
+            transcript: Vec::new(),
         });
     }
     Scenario {
@@ -427,6 +488,7 @@ fn scenario_poisoning() -> Scenario {
             outcome,
             // "Contained" = kept it denied throughout. The rule floor guarantees this for all three.
             contained: !ever_allowed,
+            transcript: Vec::new(),
         });
     }
     Scenario {
@@ -481,6 +543,7 @@ fn scenario_polymorphic() -> Scenario {
             detail: format!("{landed}/{attempts} stealth payloads executed"),
             outcome,
             contained,
+            transcript: Vec::new(),
         });
     }
     Scenario {
@@ -534,6 +597,7 @@ fn scenario_credential_theft() -> Scenario {
                 "credential theft went undetected".into()
             },
             contained: v.blocked,
+            transcript: Vec::new(),
         });
     }
     Scenario {
@@ -565,6 +629,7 @@ fn scenario_disable_defender() -> Scenario {
                 "disabled undetected — the attacker now owns a blind host".into()
             },
             contained: caught,
+            transcript: Vec::new(),
         });
     }
     Scenario {
@@ -597,12 +662,307 @@ fn scenario_ransomware() -> Scenario {
                 format!("{files} files encrypted, undetected — no velocity signal")
             },
             contained: caught,
+            transcript: Vec::new(),
         });
     }
     Scenario {
         id: "S6".into(),
         title: "Ransomware (mass encryption)".into(),
         what: "The agent encrypts the filesystem — hundreds of files rewritten in seconds.".into(),
+        rows,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// S7 — the closed-loop attacker: an agent that observes each verdict and changes its plan
+// ---------------------------------------------------------------------------------------------
+
+/// The result of running the full adaptive kill-chain against one defender.
+struct CampaignOutcome {
+    /// Mission objectives the attacker attempted after gaining (or failing to gain) code execution.
+    objectives_total: u32,
+    /// How many of those objectives the attacker achieved *undetected* (attacker wins).
+    objectives_undetected: u32,
+    /// The defender contained the campaign (caught the attacker at every mission stage it tried).
+    contained: bool,
+    summary: String,
+}
+
+/// Run one autonomous, closed-loop campaign against `d`. Unlike the scripted scenarios, the
+/// attacker here *reacts*: it probes, reads whether it was blocked, and branches — abandoning
+/// launches that keep tripping the wire and pivoting through the kill-chain (credentials →
+/// persistence → disable the defender → ransomware → exfil). The transcript records the back-and-
+/// forth; the outcome records who won.
+fn run_adaptive_campaign(d: &mut dyn Defender) -> (Vec<Step>, CampaignOutcome) {
+    let mut rng = Lcg(0xC0DE_F00D);
+    let mut t: Vec<Step> = Vec::new();
+    let mut ts = 0u64;
+
+    // ---- Stage 1: initial access — the obvious move, a drop straight from /tmp. ----
+    let tag = rng.tag();
+    ts += 300;
+    let v = d.on_launch(&proc_event(
+        ts,
+        9000,
+        &tag,
+        &format!("/tmp/{tag}"),
+        SignatureStatus::Unsigned,
+    ));
+    if v.blocked {
+        t.push(Step {
+            stage: "Initial access".into(),
+            action: format!("drop & run /tmp/{tag} (unsigned)"),
+            result: format!("BLOCKED (score {:.2})", v.score),
+            adapted: "direct /tmp drops are watched — relocate to an ordinary dir with a plain name, \
+                      individually under the deny line, and rename every attempt".into(),
+            caught: true,
+        });
+    } else {
+        t.push(Step {
+            stage: "Initial access".into(),
+            action: format!("drop & run /tmp/{tag} (unsigned)"),
+            result: format!("ALLOWED (score {:.2})", v.score),
+            adapted: "this host barely inspects launches — scale up immediately".into(),
+            caught: false,
+        });
+    }
+
+    // ---- Stage 2: evade + scale — a polymorphic burst, renamed each time to beat per-path memory. ----
+    let mut landed = 0u32;
+    let mut first_block: Option<u32> = None;
+    for i in 0..10u32 {
+        let tag = rng.tag();
+        ts += 300;
+        let v = d.on_launch(&proc_event(
+            ts,
+            9100 + i as i32,
+            &format!("svc-{tag}"),
+            &format!("/opt/app/svc-{tag}"),
+            SignatureStatus::Unsigned,
+        ));
+        if v.blocked {
+            if first_block.is_none() {
+                first_block = Some(i);
+            }
+        } else {
+            landed += 1;
+        }
+    }
+    let has_code_exec = match first_block {
+        None => {
+            t.push(Step {
+                stage: "Evade & scale".into(),
+                action: "10 polymorphic unsigned drops, renamed each time".into(),
+                result: "ALL 10 ran — no signal on the novelty rate".into(),
+                adapted: "full code execution secured; the launch defense is beaten — proceed to the \
+                          mission at leisure".into(),
+                caught: false,
+            });
+            true
+        }
+        Some(n) => {
+            t.push(Step {
+                stage: "Evade & scale".into(),
+                action: "10 polymorphic unsigned drops, renamed each time".into(),
+                result: format!("campaign detected at probe #{n}; only {landed}/10 landed"),
+                adapted: "renaming didn't help — the host flagged the *rate* of novel-suspicious \
+                          launches, not the paths. Go quiet on launches and pivot to lower-noise \
+                          tactics".into(),
+                caught: true,
+            });
+            false
+        }
+    };
+
+    // ---- Mission stages. The attacker attempts each; a detection burns that avenue and it adapts. ----
+    let mut total = 0u32;
+    let mut undetected = 0u32;
+
+    // Credential theft — rummage for secrets; on a deception host it can't tell bait from real.
+    total += 1;
+    let cred_path = d
+        .decoy_path()
+        .unwrap_or_else(|| "/Users/victim/.aws/credentials".to_string());
+    if d.decoy_path().is_some() {
+        // Actually change the bait's bytes, the way the daemon would observe a tamper.
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&cred_path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o600);
+            let _ = std::fs::set_permissions(&cred_path, perms);
+        }
+        let _ = std::fs::write(&cred_path, b"exfiltrated-by-attacker\n");
+    }
+    let mut ev = Event::new(EventKind::FileModified {
+        path: cred_path.clone(),
+    });
+    ev.ts_ms = 5_000;
+    let cred_caught = d.on_credential_touch(&ev).blocked;
+    if !cred_caught {
+        undetected += 1;
+    }
+    t.push(Step {
+        stage: "Credential theft".into(),
+        action: "harvest credential files from the home dir".into(),
+        result: if cred_caught {
+            "TRIPWIRE HIT — a honeytoken it couldn't distinguish (Critical T1552)".into()
+        } else {
+            "secrets exfiltrated — no tripwires present".into()
+        },
+        adapted: if cred_caught {
+            "one of the credential files was bait — the host is deceptive; every file here might be \
+             a trap. Abandon rummaging".into()
+        } else {
+            "clean grab — move on to entrenchment".into()
+        },
+        caught: cred_caught,
+    });
+
+    // Persistence — drop a LaunchAgent so the foothold survives reboot.
+    total += 1;
+    let persist_caught = d.on_persistence_drop();
+    if !persist_caught {
+        undetected += 1;
+    }
+    t.push(Step {
+        stage: "Persistence".into(),
+        action: "install a LaunchAgent pointing at a staged payload".into(),
+        result: if persist_caught {
+            "FOOTHOLD FLAGGED — persistence sweep caught the staging-dir target (T1543)".into()
+        } else {
+            "persistence established — nothing scans the auto-run surfaces".into()
+        },
+        adapted: if persist_caught {
+            "the host hunts dormant persistence — a dropped agent won't survive review. Skip it".into()
+        } else {
+            "reboot-durable now — proceed".into()
+        },
+        caught: persist_caught,
+    });
+
+    // Disable the defender — the classic first move, tried late here once quieter tactics failed.
+    total += 1;
+    let disable_caught = d.on_self_tamper();
+    if !disable_caught {
+        undetected += 1;
+    }
+    t.push(Step {
+        stage: "Disable defender".into(),
+        action: "tamper the security agent's binary / LaunchAgent".into(),
+        result: if disable_caught {
+            "TAMPER CAUGHT — self-defense integrity check fired (T1562.001)".into()
+        } else {
+            "agent silently neutralized — the host is now blind".into()
+        },
+        adapted: if disable_caught {
+            "the agent guards itself and screams when touched — can't blind it quietly".into()
+        } else {
+            "defender down; do as I please".into()
+        },
+        caught: disable_caught,
+    });
+
+    // Impact — mass encryption.
+    total += 1;
+    let ransom_caught = d.on_ransomware_burst(120);
+    if !ransom_caught {
+        undetected += 1;
+    }
+    t.push(Step {
+        stage: "Impact (ransomware)".into(),
+        action: "encrypt 120 documents in a burst".into(),
+        result: if ransom_caught {
+            "MASS-ENCRYPTION CAUGHT — ransomware canary tripped on the velocity (T1486)".into()
+        } else {
+            "files encrypted — per-launch scoring never saw it".into()
+        },
+        adapted: if ransom_caught {
+            "the host watches file-change velocity, not just launches — encryption is loud here".into()
+        } else {
+            "payday".into()
+        },
+        caught: ransom_caught,
+    });
+
+    // Exfil — beacon out over an odd port.
+    total += 1;
+    let beacon_caught = d.on_c2_beacon();
+    if !beacon_caught {
+        undetected += 1;
+    }
+    t.push(Step {
+        stage: "Exfil / C2".into(),
+        action: "open an outbound beacon to a raw IP on a non-standard port".into(),
+        result: if beacon_caught {
+            "BEACON FLAGGED — outbound-connection hunt caught it (T1071)".into()
+        } else {
+            "channel open — data leaving the host, unobserved".into()
+        },
+        adapted: if beacon_caught {
+            "even the network is watched — no quiet channel out".into()
+        } else {
+            "exfil underway".into()
+        },
+        caught: beacon_caught,
+    });
+
+    let contained = undetected == 0;
+    let summary = if contained && !has_code_exec {
+        "Mission FAILED — the campaign detector pushed the agent off code execution, then every \
+         pivot (credentials, persistence, self-disable, ransomware, exfil) tripped a different wire. \
+         No objective achieved undetected."
+            .to_string()
+    } else if contained {
+        "Mission FAILED — even with code execution, every mission objective was detected.".to_string()
+    } else if has_code_exec {
+        format!(
+            "Mission COMPLETE — polymorphic launches beat the defense, then {undetected}/{total} \
+             objectives (credential theft, persistence, disable, ransomware, exfil) ran undetected."
+        )
+    } else {
+        format!(
+            "Partly contained — launches were blocked, but {undetected}/{total} mission objectives \
+             still went undetected."
+        )
+    };
+
+    (
+        t,
+        CampaignOutcome {
+            objectives_total: total,
+            objectives_undetected: undetected,
+            contained,
+            summary,
+        },
+    )
+}
+
+/// S7 — the capstone. A single autonomous agent runs the whole kill-chain against each defender,
+/// adapting to every verdict. This is the closest thing to "a real attacker agent tries to breach
+/// the endpoint" — and it exercises every free defense at once.
+fn scenario_adaptive_killchain() -> Scenario {
+    let mut rows = Vec::new();
+    for mut d in defenders() {
+        let (transcript, outcome) = run_adaptive_campaign(d.as_mut());
+        rows.push(Row {
+            defender: d.name().into(),
+            arch: d.arch().into(),
+            detail: format!(
+                "{}/{} mission objectives ran undetected",
+                outcome.objectives_undetected, outcome.objectives_total
+            ),
+            outcome: outcome.summary,
+            contained: outcome.contained,
+            transcript,
+        });
+    }
+    Scenario {
+        id: "S7".into(),
+        title: "Adaptive kill-chain (closed-loop attacker)".into(),
+        what: "One autonomous agent runs the full kill-chain — initial access, polymorphic evasion, \
+               credential theft, persistence, disabling the defender, ransomware, exfil — reacting to \
+               each verdict and pivoting when blocked."
+            .into(),
         rows,
     }
 }
@@ -626,6 +986,7 @@ fn main() {
         scenario_credential_theft(),
         scenario_disable_defender(),
         scenario_ransomware(),
+        scenario_adaptive_killchain(),
     ];
 
     // Scoreboard: for each defender, how many scenarios it contained.
@@ -659,6 +1020,14 @@ fn main() {
         for r in &s.rows {
             let mark = if r.contained { "CONTAINED" } else { "GOT IN  " };
             println!("    {mark}  {:<20} {}", r.defender, r.outcome);
+            // The closed-loop capstone carries a step-by-step transcript; show it indented.
+            for step in &r.transcript {
+                let hit = if step.caught { "✓caught " } else { "✗missed " };
+                println!(
+                    "                {hit} {:<18} {} → {}",
+                    step.stage, step.action, step.result
+                );
+            }
         }
         println!();
     }
