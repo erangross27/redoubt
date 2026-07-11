@@ -4,7 +4,7 @@
 > lands (check the boxes, append to the decisions log, bump the status line). Design lives in
 > [`09-ondevice-model.md`](09-ondevice-model.md).
 
-**Status:** Stage 0 complete (design + checkpoint written). Starting Stage 1 (corpus).
+**Status:** Stage 1 complete (`redoubt-corpus` generates 2268 examples, green). Next: Stage 2 (tokenizer).
 **Last updated:** 2026-07-11.
 **Goal:** a from-scratch, on-device, tiny transformer that reasons over security incidents; ships in
 the binary; never a cloud/pretrained/open-source model. See the design doc for full scope + honesty.
@@ -22,17 +22,17 @@ the binary; never a cloud/pretrained/open-source model. See the design doc for f
 ### Stage 0 — Design & checkpoint
 - [x] Write design doc `docs/09-ondevice-model.md`
 - [x] Write this checkpoint file
-- [ ] Wire both into the doc index (README + docs list) and add a memory pointer
-- [ ] Commit as a clean checkpoint
+- [x] Wire both into the doc index (README + docs list) and add a memory pointer
+- [x] Commit as a clean checkpoint  (`a550c66`)
 
-### Stage 1 — Corpus (`redoubt-corpus`, pure Rust)
-- [ ] Create crate + register in workspace `Cargo.toml`
-- [ ] Serialization: `Incident -> context string`, `StrategicAssessment -> target string` (the DSL)
-- [ ] Enumerate technique-combination × severity × score × alert-count space
-- [ ] Label each via `redoubt_strategist::Strategist::assess()` (self-distillation)
-- [ ] Emit `crates/redoubt-reason/data/dataset.jsonl` + print stats + samples
-- [ ] Tests: round-trip serialize/parse; dataset non-empty; every target parses back to valid fields
-- [ ] Commit
+### Stage 1 — Corpus (`redoubt-corpus`, pure Rust)  ✅
+- [x] Create crate + register in workspace `Cargo.toml`
+- [x] Serialization: `Incident -> context string`, `StrategicAssessment -> target string` (the DSL)
+- [x] Enumerate technique-combination × severity × score × alert-count space (63×4×3×3 = 2268)
+- [x] Label each via `redoubt_strategist::Strategist::assess()` (self-distillation)
+- [x] Emit `crates/redoubt-reason/data/dataset.jsonl` + print stats + samples
+- [x] Tests: round-trip serialize/parse; dataset non-empty; every target parses back to valid fields (5 tests)
+- [x] Commit
 
 ### Stage 2 — Tokenizer (`redoubt-reason::tokenizer`)
 - [ ] Build word-level vocab from the corpus → `data/vocab.json`
@@ -80,6 +80,10 @@ Artifacts live under `crates/redoubt-reason/{data,models}/`.
   Rust inference, weights baked in, Tier-2 only, heuristic kept as floor.
 - OPEN — training framework (Stage 4): candle leading; user wants a heads-up before any hand-written-
   autograd route.
+- 2026-07-11 — Stage 1 done. **Note for Stage 4:** the corpus is class-imbalanced (honeytoken/cred
+  pattern ≈51%, p1 ≈85%) because it mirrors the strategist's precedence. Address with class weighting
+  / resampling at training, and/or hand-authored enrichment of the rare patterns
+  (obfuscated_dropped_payload had only 36 examples). Faithful to the teacher for now.
 
 ## Commands
 

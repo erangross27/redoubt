@@ -1,0 +1,25 @@
+[package]
+name = "redoubt-corpus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# Stage 1 of the Redoubt Reasoner (see docs/09-ondevice-model.md): a pure-Rust, no-ML tool that
+# generates the training corpus by self-distilling from our own heuristic strategist. Dev tool, not
+# shipped in the runtime.
+
+[dependencies]
+redoubt-core = { workspace = true }
+redoubt-strategist = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "redoubt-corpus"
+path = "src/main.rs"
