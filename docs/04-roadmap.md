@@ -101,7 +101,21 @@ out — the same stance as the rest of Redoubt.
   detections. Deterministic and explainable; `Strategist::assess` is a stable interface a small
   *local* model could later slot behind. Exposed via `redoubtctl strategy <id>`. Verified live: an
   auto-contained `/tmp` dropper is read as "Obfuscated dropped payload", P1, 100% confidence.
+- ✅ Active deception (`redoubt-deception`): redoubtd plants a set of **credential honeytokens** —
+  fake AWS keys, an SSH private key, a `.env`, a vault password — in `~/.redoubt/decoys`, then
+  watches them. Nothing legitimate ever touches this bait, so any change is, by construction, a
+  high-confidence signal; a red team can't tell which credential artifact on the host is the trap.
+  A tampered decoy raises a **Critical T1552** alert that folds into a P1 incident. Self-write is
+  suppressed by a planted-content baseline (the daemon never trips on its own plant, even through
+  FSEvents' historical replay), and decoy paths are canonicalized so symlinked homes still match.
+  **Verified live:** tampering with a planted decoy raises the alert and a 0.90 incident with no
+  futile process action.
+- ✅ Strategist now recognizes **T1552 credential access** as its own top pattern — a tripped
+  honeytoken is read as P1 "Credential access — honeytoken tripped" at 90% confidence, with
+  rotate-the-secrets / hunt-the-accessor guidance instead of a nonsensical "quarantine the decoy".
+- **Honest scope (free / no entitlement):** FSEvents reports *changes* (write/create/tamper), not
+  *reads*. So today's deception catches the **write side** — tampering, encryption (a ransomware
+  canary), re-creation — for free. Pure credential *reads* (the classic exfil action) need Endpoint
+  Security file-access events; the framework lights up the moment Phase 1's ESF sensor exists.
 - (next) A small *local* open-source LLM (e.g. `candle` / a compact GGUF model like Qwen2.5-0.5B,
   Phi, TinyLlama) shipped in the install package to enrich the narrative behind the same interface.
-- (next) Active deception: honeytokens and decoys so a red team cannot tell which artifact is a trap
-  — turning the defender's uncertainty advantage into the attacker's minefield.

@@ -51,6 +51,7 @@ struct TechniqueSet {
     untrusted_sig: bool,  // T1553
     obfuscated: bool,     // T1027
     persistence: bool,    // T1543 / T1547 / T1053
+    cred_access: bool,    // T1552 — a decoy credential file (honeytoken) was tampered with
     yara_hit: bool,       // any yara_* content match surfaced as T1059/T1027 with a yara rule
 }
 
@@ -63,6 +64,7 @@ impl TechniqueSet {
             untrusted_sig: has("T1553"),
             obfuscated: has("T1027"),
             persistence: has("T1543") || has("T1547") || has("T1053"),
+            cred_access: has("T1552"),
             // The correlator only carries technique ids; a yara content hit lands as T1059/T1027.
             // We infer "content match" weakly from obfuscation + download markers together.
             yara_hit: has("T1059") && has("T1027"),
@@ -81,6 +83,18 @@ struct Pattern {
 
 /// Match the technique combination to the most specific attack pattern it fits.
 fn classify_pattern(t: &TechniqueSet) -> Pattern {
+    // A tripped honeytoken is the single highest-confidence signal we have: nothing legitimate ever
+    // touches the bait, so this is by construction a real credential-access event. It leads the
+    // ordering — even alongside a foothold, "your credentials were reached" is the headline that
+    // changes the response (rotate secrets, hunt the accessor), so it is what we surface.
+    if t.cred_access {
+        return Pattern {
+            name: "Credential access — honeytoken tripped",
+            stage: "Credential Access",
+            objective: "Harvest stored credentials (keys/tokens) for lateral movement or exfiltration",
+            base: Priority::P1,
+        };
+    }
     // Most specific first: a dropper that also persists is the classic foothold killchain.
     if (t.staging_exec || t.untrusted_sig) && t.persistence {
         return Pattern {
@@ -139,7 +153,14 @@ fn assess_confidence(incident: &Incident, pattern: &Pattern) -> f32 {
         Priority::P3 => 0.3,
         Priority::P4 => 0.15,
     };
-    (base + technique_support + 0.2 * incident.score).clamp(0.0, 1.0)
+    let conf = (base + technique_support + 0.2 * incident.score).clamp(0.0, 1.0);
+    // A honeytoken trip is high-confidence by construction — the bait exists only to be a tripwire —
+    // so floor it well above what one lone technique would otherwise score.
+    if pattern.stage == "Credential Access" {
+        conf.max(0.9)
+    } else {
+        conf
+    }
 }
 
 /// Priority escalates the pattern's base when the incident is high-scoring or high-severity.
@@ -200,6 +221,30 @@ fn recommendations(incident: &Incident, pattern: &Pattern) -> Vec<String> {
     let already_contained = incident.status == redoubt_core::IncidentStatus::Contained;
     let mut recs = Vec::new();
 
+    // A honeytoken incident has no payload to quarantine — the "subject" is a decoy credential file
+    // we planted. Recommending "quarantine the executable" there is nonsense; the real response is to
+    // treat matching secrets as burned and to hunt down whatever reached the bait.
+    if pattern.stage == "Credential Access" {
+        recs.push(
+            "Treat any real credentials resembling the touched decoy as compromised — rotate/revoke \
+             them now (cloud keys, SSH keys, API tokens, DB passwords)."
+                .to_string(),
+        );
+        recs.push(
+            "Hunt the accessor: with ESF file-access events (Phase 1) this binds to the responsible \
+             pid; until then, review process and network activity around the alert timestamp."
+                .to_string(),
+        );
+        if let Some(pid) = incident.pid {
+            recs.push(format!("Terminate the process linked to the touch (pid {pid})."));
+        }
+        recs.push(
+            "Preserve the decoy and its directory as-is for forensics — do NOT delete the bait."
+                .to_string(),
+        );
+        return recs;
+    }
+
     if !already_contained {
         if let Some(pid) = incident.pid {
             recs.push(format!("Terminate the offending process (pid {pid})."));
@@ -228,6 +273,9 @@ fn proposed_rules(t: &TechniqueSet) -> Vec<String> {
     }
     if t.untrusted_sig {
         rules.push("Raise severity for unsigned binaries that also open credential-store paths (needs ESF file-access events).".to_string());
+    }
+    if t.cred_access {
+        rules.push("Once ESF file-access events land (Phase 1), bind each honeytoken touch to the accessing pid and auto-escalate that process to P1 — a read of the bait is as damning as a write.".to_string());
     }
     if t.obfuscated {
         rules.push("Add an entropy check on the executable's on-disk bytes, not just its name.".to_string());
@@ -285,6 +333,26 @@ mod tests {
         let a = Strategist::new().assess(&inc);
         assert!(a.priority >= Priority::P2, "priority was {:?}", a.priority);
         assert!(a.attack_pattern.contains("Untrusted"));
+    }
+
+    #[test]
+    fn honeytoken_is_p1_credential_access_with_rotation_guidance() {
+        // A file-only honeytoken incident: no pid, Critical, scored at the severity floor.
+        let mut inc = incident(&["T1552"], 0.90, Severity::Critical, IncidentStatus::Open);
+        inc.pid = None;
+        inc.subject = "/Users/x/.redoubt/decoys/aws_credentials".into();
+        let a = Strategist::new().assess(&inc);
+
+        assert_eq!(a.priority, Priority::P1);
+        assert!(a.attack_pattern.contains("Credential access"), "pattern was {}", a.attack_pattern);
+        assert_eq!(a.killchain_stage, "Credential Access");
+        assert!(a.confidence >= 0.9, "confidence was {}", a.confidence);
+        // Must advise rotating secrets, and must NOT tell the analyst to quarantine the decoy file.
+        assert!(a.recommended_actions.iter().any(|r| r.contains("rotate") || r.contains("revoke")));
+        assert!(
+            !a.recommended_actions.iter().any(|r| r.contains("Quarantine the executable")),
+            "should not recommend quarantining a decoy credential file"
+        );
     }
 
     #[test]

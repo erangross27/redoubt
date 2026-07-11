@@ -21,12 +21,17 @@ What makes the brain worth building:
   confidence, and human-readable reasons — the analyst's note — in microseconds. If linear capacity
   ever runs out, a `tract`/ONNX backend slots in behind the same call without changing anyone
   downstream.
-- **It escalates, it doesn't guess.** Uncertain cases are flagged for a Tier-2 cloud strategist
-  (an LLM) that reasons about the hard ones off the hot path. The local brain never blocks on it.
+- **It escalates, it doesn't guess.** Uncertain cases are flagged for a Tier-2 **on-device
+  strategist** (`redoubt-strategist`, ours — no cloud LLM) that reasons about the hard ones off the
+  hot path: named attack pattern, objective, priority, and recommended actions. The local brain
+  never blocks on it, and nothing leaves the host.
 
-> Status: **Phase 0 (v0.1)** — a runnable vertical slice. Process + file sensing, the adaptive
-> brain **driven by a self-trained model baked into the binary**, a command socket, and a CLI that
-> can inspect decisions and kill a process. No Apple entitlement required.
+> Status: **Phases 0, 2, 3, 4, 5 complete (v0.x)** — a full vertical slice that runs **free, with no
+> Apple entitlement**. Process + file sensing; the adaptive brain **driven by a self-trained model
+> baked into the binary**; real `codesign` + MITRE detection; incident correlation with a guardrailed
+> auto-response playbook; an outbound cloud connector; an **on-device Tier-2 strategist**; and
+> **active deception** (credential honeytokens). Only **Phase 1** (real-time Endpoint Security) is
+> deferred — it needs the $100 Apple entitlement.
 
 ## Quick start
 
@@ -71,6 +76,21 @@ cargo run -p redoubtctl -- decisions --limit 5
 cargo run -p redoubtctl -- kill <pid>    # the command→action path the web console will reuse
 ```
 
+### Trip a honeytoken (active deception)
+
+`redoubtd` plants decoy credential files in `~/.redoubt/decoys` at start-up and watches them.
+Nothing legitimate touches them, so any change is a near-certain-malicious signal:
+
+```sh
+chmod u+w ~/.redoubt/decoys/aws_credentials
+echo 'stolen' >> ~/.redoubt/decoys/aws_credentials   # what an attacker/ransomware does
+
+redoubtctl alerts     # → [CRIT] T1552  Honeytoken accessed …
+redoubtctl incidents  # → #N [OPEN] score 0.90  techniques: T1552
+redoubtctl strategy N # → P1 "Credential access — honeytoken tripped", 90% —
+                      #   rotate the secrets, hunt the accessor (not "quarantine the decoy")
+```
+
 ### Retrain the shipped model
 
 ```sh
@@ -92,11 +112,12 @@ The daemon loads the baked-in model by default, or a `~/.redoubt/model.json` ove
 | `redoubt-detect` | Detection depth: real `codesign` enrichment, MITRE ATT&CK rule engine, YARA (`--features yara`). |
 | `redoubt-incident` | Correlates alerts + decisions into scored **incidents** with a specialist rationale + playbook trigger. |
 | `redoubt-strategist` | On-device Tier-2 reasoning (ours, no cloud LLM): attack pattern, objective, priority, recommendations. |
+| `redoubt-deception` | Active deception: plants credential honeytokens and raises a Critical `T1552` alert when the bait is touched. |
 | `redoubt-cloud` | Outbound connector — speaks the same `Command`/`Response` protocol to a remote control plane (TCP, or TLS via `--features tls`). |
 | `redoubt-ipc` | The command protocol (`Command`/`Response`) + local Unix-socket client. One contract, two transports. |
 | `redoubt-respond` | The enforcing hand: guardrailed `kill` / autonomous response; quarantine / isolate next. |
 | `redoubt-sensor-poll` | Phase-0 sensor: process launches (`sysinfo`) + file changes (FSEvents), no entitlement. |
-| `redoubt-daemon` | `redoubtd` — wires sensor → detect → brain → response → socket. |
+| `redoubt-daemon` | `redoubtd` — wires sensor → detect → deception → brain → correlate → response → socket. |
 | `redoubtctl` | The local CLI controller. |
 
 Planned crate: `redoubt-sensor-esf` (real-time Endpoint Security — needs the $100 Apple

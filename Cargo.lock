@@ -1881,6 +1881,7 @@ dependencies = [
  "redoubt-brain",
  "redoubt-cloud",
  "redoubt-core",
+ "redoubt-deception",
  "redoubt-detect",
  "redoubt-incident",
  "redoubt-ipc",
@@ -1890,6 +1891,14 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "redoubt-deception"
+version = "0.1.0"
+dependencies = [
+ "redoubt-core",
+ "tracing",
 ]
 
 [[package]]

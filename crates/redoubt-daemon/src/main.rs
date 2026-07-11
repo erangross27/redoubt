@@ -67,6 +67,14 @@ async fn main() -> Result<()> {
             m
         }
     };
+    // Active deception: plant honeytokens BEFORE the sensor starts watching (so our own creation
+    // writes are not mistaken for tampering), and add their directory to the watch set.
+    let deception = Arc::new(redoubt_deception::Deception::plant(&runtime.join("decoys")).ok());
+    if let Some(d) = deception.as_ref() {
+        policy.watch_dirs.push(d.watch_dir().display().to_string());
+        info!(decoys = d.tokens().len(), "honeytokens armed");
+    }
+
     let brain = Brain::new(policy.clone(), baseline).with_model(model);
     let state: Shared = Arc::new(Mutex::new(DaemonState::new(brain, baseline_path)));
 
@@ -80,13 +88,21 @@ async fn main() -> Result<()> {
     info!(enforcement = ?policy.enforcement, "poll sensor started (process + file watch)");
     let ev_state = state.clone();
     let ev_detector = detector.clone();
+    let ev_deception = deception.clone();
     tokio::spawn(async move {
         while let Some(mut event) = events.recv().await {
             // Enrich first (fills real signature status), so both the alerts and the brain's
             // decision are computed on the truth of the binary's provenance.
             ev_detector.enrich(&mut event);
             let mut st = ev_state.lock().await;
-            let alerts = ev_detector.detect(&event, &st.policy());
+            let mut alerts = ev_detector.detect(&event, &st.policy());
+            // Deception: any touch of a planted honeytoken is a critical, high-confidence signal.
+            if let Some(d) = ev_deception.as_ref() {
+                if let Some(hit) = d.inspect(&event) {
+                    warn!(rule = %hit.rule_id, detail = %hit.detail, "HONEYTOKEN TRIPPED");
+                    alerts.push(hit);
+                }
+            }
             log_alerts(&alerts);
             let decision = st.assess(&event);
             log_decision(&event, &decision);

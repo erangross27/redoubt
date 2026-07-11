@@ -1,0 +1,13 @@
+[package]
+name = "redoubt-deception"
+description = "Active deception — plants credential honeytokens/decoys and raises a critical alert when one is tampered with, so a red team can't tell which artifact is a trap."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+redoubt-core = { workspace = true }
+tracing = { workspace = true }

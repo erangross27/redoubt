@@ -179,7 +179,16 @@ fn score_incident(peak_decision: f32, max_severity: Severity, technique_count: u
     let sev = severity_norm(max_severity);
     // Each additional distinct technique past the first adds evidence, saturating.
     let stack_bonus = (technique_count.saturating_sub(1) as f32 * 0.12).min(0.30);
-    (0.70 * peak_decision + 0.20 * sev + stack_bonus).clamp(0.0, 1.0)
+    let combined = (0.70 * peak_decision + 0.20 * sev + stack_bonus).clamp(0.0, 1.0);
+    // A high-severity alert is decisive on its own regardless of the brain's score — a tripped
+    // honeytoken (Critical) or a tampered signature (High) must surface as a top incident even
+    // though such a file event carries no maliciousness score of its own.
+    let severity_floor = match max_severity {
+        Severity::Critical => 0.90,
+        Severity::High => 0.60,
+        _ => 0.0,
+    };
+    combined.max(severity_floor)
 }
 
 fn severity_norm(s: Severity) -> f32 {

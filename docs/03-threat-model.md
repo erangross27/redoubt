@@ -34,12 +34,24 @@ Two consequences shape Redoubt:
 | Priv. Esc. | `T1548` sudo/setuid abuse | — | ESF + rule engine |
 | Defense Evasion | `T1027` obfuscated/dropped payloads | ✅ `high_entropy_dropped_payload` + `name_entropy` + YARA content | more YARA rules |
 | Defense Evasion | `T1553` subvert trust controls | ✅ **real `codesign` verdict** (`untrusted_signature` rule) | — |
-| Credential Access | `T1555` keychains, `T1552` files | — | file-access rules, TCC events |
+| Credential Access | `T1555` keychains, `T1552` files | ✅ **honeytoken tripwire** — decoy credential files; tamper/encrypt → Critical `T1552` → P1 incident (`redoubt-deception`) | ESF file-*read* events (true exfil), keychain/TCC events |
 | Injection | `T1055` `DYLD_INSERT_LIBRARIES`, dylib hijack | — | ESF env/`MMAP` events |
 | C2 / Exfil | `T1071`, `T1041` | — | Network Extension (Phase 3) |
 
 Phase 0 deliberately covers a narrow, high-signal slice end-to-end rather than a shallow bit of
 everything. Each later phase deepens a column.
+
+## Turning the tables: active deception
+
+The doubt in "Redoubt" cuts both ways. Beyond *detecting* the adversary's moves, Redoubt plants
+**honeytokens** — decoy credential files (fake cloud keys, an SSH key, a `.env`, a vault password) in
+`~/.redoubt/decoys`. Nothing legitimate ever touches them, so any change is a near-certain-malicious
+signal with no baseline to poison. An autonomous attacker enumerating the host for credentials now
+faces its own minefield: every credential-looking artifact might be the tripwire, and it cannot tell
+which. A tripped honeytoken raises a Critical `T1552` alert and a P1 "Credential access" incident the
+strategist reads as *rotate the secrets, hunt the accessor* — not a payload to quarantine. Today this
+catches the write side (tampering, ransomware encryption, re-creation) for free; pure credential
+*reads* light up the same wire once Phase 1's ESF file-access sensor exists.
 
 ## Attacks against Redoubt itself
 
