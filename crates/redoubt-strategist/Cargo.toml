@@ -10,3 +10,4 @@ repository.workspace = true
 
 [dependencies]
 redoubt-core = { workspace = true }
+redoubt-reason = { workspace = true }

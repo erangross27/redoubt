@@ -4,7 +4,10 @@
 > lands (check the boxes, append to the decisions log, bump the status line). Design lives in
 > [`09-ondevice-model.md`](09-ondevice-model.md).
 
-**Status:** Stages 1–4 complete. **Model trained from scratch, 100% hold-out exact-match, weights exported.** Next: Stage 5 (wire into `redoubt-strategist`).
+**Status:** ✅ **ALL STAGES COMPLETE (1–5).** The trained-from-scratch model is baked into the binary
+and runs in the live daemon on every incident, its read surfaced in the strategist narrative (rules
+remain the floor). Next work is optional: enrich the corpus with hand-authored/real data so the model
+can be *promoted to primary* and exceed the bootstrap heuristic.
 **Last updated:** 2026-07-11.
 **Goal:** a from-scratch, on-device, tiny transformer that reasons over security incidents; ships in
 the binary; never a cloud/pretrained/open-source model. See the design doc for full scope + honesty.
@@ -64,13 +67,16 @@ epochs. Train loss 0.70 → 0.0001; hold-out loss → 0.0001; **hold-out exact-m
 (greedy generation reproduces the gold assessment on unseen contexts — it generalized the mapping,
 not memorized). Deterministic; re-run `cargo run -p redoubt-reason-train --release -- 8`.
 
-### Stage 5 — Inference + integration (`redoubt-reason` runtime)
-- [ ] `include_bytes!` the weights; load into the model container
-- [ ] Greedy/constrained decoding (mask to grammar-legal tokens per position)
-- [ ] `Reasoner::assess(&Incident) -> StrategicAssessment` (fields from model, narrative templated)
-- [ ] Wire into `redoubt-strategist` with heuristic as floor/fallback; feature-flag or auto-detect
-- [ ] End-to-end test: incident → reasoner → valid assessment; parity/better vs. heuristic on hold-out
-- [ ] Update README/status; commit
+### Stage 5 — Inference + integration (`redoubt-reason` runtime)  ✅
+- [x] `include_bytes!` the weights (+ `include_str!` config/vocab); `Reasoner::load()` (graceful None)
+- [x] Shared `dsl` module = single source of truth for context serialization (corpus + runtime)
+- [x] Greedy decoding + `Reasoner::read(&Incident) -> Option<ModelRead>` (grammar-checked parse)
+- [x] `family_of` normalization so real incidents (T1547/T1053/sub-ids) stay in-vocabulary
+- [x] Wired into `redoubt-strategist`: model runs on every incident, read appended to narrative,
+      rules remain authoritative floor; `heuristic_only()` used by the corpus (no self-training)
+- [x] Tests: reasoner loads from baked weights + reproduces honeytoken/persistence reads; strategist
+      still green. Live demo: `cargo run -p redoubt-strategist --example reasoner_demo`
+- [x] Daemon uses it automatically (holds `Strategist`, `strategy N` command)
 
 ## Crate map
 

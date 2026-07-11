@@ -5,8 +5,11 @@
 //! ([`model`]). Training lives out-of-tree in `redoubt-reason-train` (candle) so nothing here depends
 //! on an ML framework. See `docs/09-ondevice-model.md` and the build checkpoint beside it.
 
+pub mod dsl;
 pub mod model;
+pub mod reasoner;
 pub mod tokenizer;
 
 pub use model::{Config, Model};
+pub use reasoner::{ModelRead, Reasoner};
 pub use tokenizer::Vocab;

@@ -18,7 +18,8 @@
 //! [`redoubt_strategist::Strategist`]; the finite **action codes** are derived here (they define the
 //! model's action vocabulary, templated back into English narrative at inference time).
 
-use redoubt_core::{Incident, IncidentStatus, Priority, Severity, StrategicAssessment};
+use redoubt_core::{Incident, IncidentStatus, Severity, StrategicAssessment};
+use redoubt_reason::dsl::{bucket01, priority_token, serialize_context, slug};
 use redoubt_strategist::Strategist;
 use serde::{Deserialize, Serialize};
 
@@ -49,80 +50,6 @@ pub const ACTION_CODES: [&str; 9] = [
 /// representative base ATT&CK id. (YARA content-hit is derived by the strategist from T1059+T1027, so
 /// it is covered naturally by enumerating subsets rather than being an independent axis.)
 const FAMILIES: [&str; 6] = ["T1204", "T1059", "T1553", "T1027", "T1543", "T1552"];
-
-/// Turn a finite English label into a single lowercase token: non-alphanumerics collapse to `_`.
-pub fn slug(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut prev_us = false;
-    for c in s.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-            prev_us = false;
-        } else if !prev_us {
-            out.push('_');
-            prev_us = true;
-        }
-    }
-    out.trim_matches('_').to_string()
-}
-
-/// Base ATT&CK ids present in an incident, sub-technique suffix stripped, deduped and sorted.
-fn base_techniques(incident: &Incident) -> Vec<String> {
-    let mut v: Vec<String> = incident
-        .techniques
-        .iter()
-        .map(|t| t.split('.').next().unwrap_or(t).to_string())
-        .collect();
-    v.sort();
-    v.dedup();
-    v
-}
-
-fn severity_token(s: Severity) -> &'static str {
-    match s {
-        Severity::Info => "info",
-        Severity::Low => "low",
-        Severity::Medium => "medium",
-        Severity::High => "high",
-        Severity::Critical => "critical",
-    }
-}
-
-fn priority_token(p: Priority) -> &'static str {
-    match p {
-        Priority::P1 => "p1",
-        Priority::P2 => "p2",
-        Priority::P3 => "p3",
-        Priority::P4 => "p4",
-    }
-}
-
-fn alert_bucket(n: u32) -> &'static str {
-    match n {
-        0 | 1 => "1",
-        2 => "2",
-        3 => "3",
-        4..=6 => "few",
-        _ => "many",
-    }
-}
-
-/// Round a 0..1 value to one decimal, as a stable token (e.g. `0.9`).
-fn bucket01(x: f32) -> String {
-    let clamped = x.clamp(0.0, 1.0);
-    format!("{:.1}", (clamped * 10.0).round() / 10.0)
-}
-
-/// Serialize an incident into the model's input context string.
-pub fn serialize_context(incident: &Incident) -> String {
-    let tech = base_techniques(incident).join(" ");
-    format!(
-        "<bos> INC tech: {tech} | sev: {sev} | alerts: {alerts} | score: {score} ASSESS",
-        sev = severity_token(incident.max_severity),
-        alerts = alert_bucket(incident.alert_count),
-        score = bucket01(incident.score),
-    )
-}
 
 /// Derive the finite set of action codes an incident warrants, in canonical order. This defines the
 /// model's action vocabulary; the strategist's English recommendations are the human rendering of it.
@@ -193,7 +120,7 @@ fn make_incident(id: u64, techniques: Vec<String>, sev: Severity, score: f32, al
 /// Generate the full training corpus by enumerating the technique-combination space crossed with
 /// severity / score / alert-count, labeling each point with our heuristic strategist.
 pub fn generate() -> Vec<Example> {
-    let strategist = Strategist::new();
+    let strategist = Strategist::heuristic_only();
     let severities = [Severity::Low, Severity::Medium, Severity::High, Severity::Critical];
     let scores = [0.5_f32, 0.7, 0.9];
     let alert_counts = [1_u32, 2, 4];
@@ -247,7 +174,7 @@ mod tests {
         assert!(ctx.contains("score: 0.9")); // 0.91 buckets to 0.9
         assert!(ctx.ends_with("ASSESS"));
 
-        let a = Strategist::new().assess(&inc);
+        let a = Strategist::heuristic_only().assess(&inc);
         let codes = action_codes(&inc);
         let tgt = serialize_target(&a, &codes);
         assert!(tgt.starts_with("pattern:"));

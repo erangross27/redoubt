@@ -14,6 +14,7 @@ repository.workspace = true
 [dependencies]
 redoubt-core = { workspace = true }
 redoubt-strategist = { workspace = true }
+redoubt-reason = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

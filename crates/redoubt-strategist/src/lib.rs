@@ -13,17 +13,39 @@
 
 use redoubt_core::{Incident, Priority, Severity, StrategicAssessment};
 
-/// The strategist. Stateless today (pure knowledge base), so one instance is shared freely.
+/// The strategist. The authoritative reasoning is the rule-based knowledge base; when the on-device
+/// model is available it runs on every incident and its independent read is surfaced in the
+/// narrative (the rules remain the guaranteed floor).
 #[derive(Default)]
-pub struct Strategist;
+pub struct Strategist {
+    reasoner: Option<redoubt_reason::Reasoner>,
+}
 
 impl Strategist {
+    /// Full strategist: rule-based reasoning augmented by the on-device model baked into the binary.
     pub fn new() -> Self {
-        Strategist
+        Strategist { reasoner: redoubt_reason::Reasoner::load() }
+    }
+
+    /// Rule-based only — for contexts where the model must not be in the loop (e.g. generating the
+    /// model's own training corpus, so it can never train on its own output).
+    pub fn heuristic_only() -> Self {
+        Strategist { reasoner: None }
     }
 
     /// Produce a strategic assessment of a correlated incident.
     pub fn assess(&self, incident: &Incident) -> StrategicAssessment {
+        let mut assessment = self.assess_rules(incident);
+        if let Some(reasoner) = &self.reasoner {
+            if let Some(read) = reasoner.read(incident) {
+                assessment.narrative.push_str(&model_note(&read, &assessment));
+            }
+        }
+        assessment
+    }
+
+    /// The rule-based assessment — the deterministic, auditable floor.
+    fn assess_rules(&self, incident: &Incident) -> StrategicAssessment {
         let t = TechniqueSet::from(incident);
         let pattern = classify_pattern(&t);
 
@@ -42,6 +64,22 @@ impl Strategist {
             proposed_rules: proposed_rules(&t),
         }
     }
+}
+
+/// The narrative appendix reporting the on-device model's independent read of the incident.
+fn model_note(read: &redoubt_reason::ModelRead, rules: &StrategicAssessment) -> String {
+    let concurs = read.priority == rules.priority
+        && redoubt_reason::dsl::slug(&read.attack_pattern)
+            == redoubt_reason::dsl::slug(&rules.attack_pattern);
+    format!(
+        " · On-device reasoner (trained-from-scratch model) reads this as \"{}\" ({}), priority {}, \
+         confidence {:.1} — {}.",
+        read.attack_pattern,
+        read.killchain_stage,
+        priority_label(read.priority),
+        read.confidence,
+        if concurs { "concurs with the rule-based read" } else { "an independent read worth checking" },
+    )
 }
 
 /// A compact view of which techniques an incident involves — the strategist's reasoning input.
