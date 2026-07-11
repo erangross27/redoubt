@@ -1,37 +1,46 @@
 # Redoubt
 
-**An autonomous, on-device endpoint defender — built around a Decision Brain.**
+**An autonomous endpoint defender — built for a world where the attacker is also an agent.**
 
-Redoubt watches everything security-relevant on a host and, for each event, makes the one call that
-matters: **allow or deny**. That call comes from an on-device **Decision Brain**. The brain is the
-star — sensors, protocol, and the responder are just plumbing that feed it or carry out its verdict.
+The threat has changed. An attacker is no longer a human at a keyboard running a known tool; it's a
+fast, adaptive machine that probes, mutates, and moves on its own. Signatures and static rules were
+built for the old world. Redoubt is built for the new one.
 
-Built for a world where the attacker is also an agent: a fast, adaptive machine probing your host.
-Redoubt answers with a defender of the same kind — one that learns *this* host and can't be
-pre-computed around.
+Redoubt **decides and acts on its own.** It doesn't wait for a signature update or a human analyst.
+It learns what "normal" looks like on *this* machine, judges every security-relevant event in that
+context, and **neutralizes what doesn't belong** — autonomously, on-device, in microseconds. When it
+runs in enforce mode, it stops the threat itself; no human in the loop.
+
+Because its judgment is learned *per endpoint*, an attacker can't pre-compute what Redoubt will flag.
+The uncertainty is the weapon — the *doubt* in Redoubt.
 
 ---
 
-## Why the brain is different
+## What makes it different
 
-- **It's our own model, shipped in the binary.** `redoubt-train` fits a compact model we own; the
-  weights are committed and **baked in** (`include_str!`). Every install carries a working model —
-  no download, no external inference runtime, fully on-device.
+- **It's autonomous.** In enforce mode Redoubt detects a threat and neutralizes it on its own — kills
+  the process, quarantines the file — with a guardrailed playbook, not a human waiting to click.
 
-- **It learns *this* host and adapts.** It keeps a per-host baseline of what "normal" looks like
-  *here* and folds every observation back in. A program routine on this Mac scores low; something
-  never-seen and out-of-place scores high. Because that boundary is learned per endpoint, an
-  attacker can't pre-compute what Redoubt will flag — the uncertainty is the weapon (the *doubt* in
-  Redoubt).
+- **It adapts to each machine.** It keeps a live per-host baseline of what's normal *here* and folds
+  every new observation back in. A program routine on this Mac scores low; something never-seen and
+  out-of-place scores high. The boundary is learned per endpoint, so it can't be pre-computed around.
 
-- **It's fast and explainable.** Model plus a rules floor returns a verdict, a score, a confidence,
-  and human-readable reasons — the analyst's note — in microseconds. If linear capacity ever runs
-  out, a `tract`/ONNX backend slots in behind the same call.
+- **The intelligence is on-device and ours.** The decision engine runs a compact model *we train and
+  ship inside the binary* (`include_str!`) — no download, no cloud call, no external inference
+  runtime. Every install carries working intelligence and **nothing about your machine ever leaves
+  it.**
 
-- **It escalates, it doesn't guess.** Uncertain cases go to a Tier-2 **on-device strategist**
-  (`redoubt-strategist`, ours — *no cloud LLM*) that names the attack pattern, objective, priority,
-  and recommended actions off the hot path. The local brain never blocks on it, and nothing leaves
-  the host.
+- **It's fast and explainable.** Every decision comes back with a score, a confidence, and
+  human-readable reasons — the analyst's note — in microseconds, so you can see *why* it acted.
+
+- **It escalates the hard calls.** Ambiguous cases go to an on-device analyst
+  (`redoubt-strategist`, ours — *no cloud LLM*) that names the attack pattern, the objective, the
+  priority, and the recommended actions. It reasons off the hot path; the live defense never blocks
+  on it, and nothing leaves the host.
+
+- **It's proven against an autonomous attacker.** An attacker agent runs a full kill-chain against
+  Redoubt in `redoubt-redteam` — including a closed-loop adaptive campaign that mutates when it's
+  caught. Redoubt stops it at every stage where signature-era defenders let the mission run.
 
 ---
 
@@ -42,34 +51,38 @@ A full vertical slice that runs **free — no Apple entitlement, no cloud accoun
 **Working today** (Phases 0, 2, 3, 4, 5):
 
 - Process + file sensing (`sysinfo` + FSEvents/`notify`), no entitlement required
-- The adaptive **Decision Brain**, driven by a self-trained model baked into the binary
+- The **autonomous, adaptive decision engine**, driven by a self-trained model baked into the binary
 - Real `codesign` provenance + MITRE ATT&CK detection
-- Incident correlation with a guardrailed auto-response playbook
-- An on-device **Tier-2 strategist** and an outbound cloud connector
+- Incident correlation with a guardrailed **autonomous** response playbook
+- An on-device analyst (`redoubt-strategist`) and an outbound cloud connector
 - **Active deception** — credential honeytokens, incl. bait planted among your real
   `~/.aws` / `~/.ssh` secrets
 - **Self-defense** — tamper detection + force-kill sentinel + ransomware canary
 - **Proactive hunts** — dormant-persistence sweep + coarse C2/exfil beacon detection
+- **Agent-vs-agent proving ground** — an autonomous attacker vs. Redoubt across 7 campaigns
 
 **Runs on macOS, Linux, and Windows 11**, each with a per-user installer.
 
-**Deferred:** Phase 1 (real-time Endpoint Security via ESF) — it needs the $100 Apple entitlement.
+**On the roadmap:** real-time Endpoint Security via ESF (Phase 1 — needs the $100 Apple
+entitlement), and a deeper on-device reasoning layer to replace today's heuristic analyst. Today's
+"intelligence" is a trained adaptive model plus rules and heuristic triage — genuinely autonomous and
+adaptive, and honestly *not yet* a large-language-model reasoning agent.
 
 ---
 
 ## Install — free, cross-platform, no account
 
 Run Redoubt as an always-on **per-user** background service. No `sudo`/admin, no entitlement, no
-payment. Same model on every OS (LaunchAgent / systemd user unit / Scheduled Task), auto-restarted
+payment. Same engine on every OS (LaunchAgent / systemd user unit / Scheduled Task), auto-restarted
 if it stops.
 
 ```sh
 # macOS
 ./dist/install.sh              # MONITOR mode (advisory, safe default)
-./dist/install.sh --enforce    # ENFORCE mode (autonomous detect-and-kill)
+./dist/install.sh --enforce    # ENFORCE mode (Redoubt acts on its own)
 
 # Linux
-./dist/linux/install.sh        # add --enforce for autonomous kill
+./dist/linux/install.sh        # add --enforce to let it act autonomously
 ```
 
 ```powershell
@@ -89,13 +102,13 @@ attaches a self-contained `.tar.gz` / `.zip` per OS (binaries + installer). Full
 ### Run it from a checkout instead
 
 ```sh
-# Terminal A — start the daemon (sensor → brain → command socket)
+# Terminal A — start the daemon (sensor → decide → act → command socket)
 cargo run -p redoubt-daemon
 
 # Terminal B — talk to it
 cargo run -p redoubtctl -- status
 cargo run -p redoubtctl -- decisions --limit 20
-cargo run -p redoubtctl -- mode enforce   # brain autonomously kills confident denials
+cargo run -p redoubtctl -- mode enforce   # let Redoubt act autonomously on confident threats
 ```
 
 ---
@@ -104,7 +117,7 @@ cargo run -p redoubtctl -- mode enforce   # brain autonomously kills confident d
 
 Four things you can try in a minute each. All are safe — they simulate an attacker's *own* actions.
 
-### 1 · Watch the brain deny a dropped payload
+### 1 · Watch it stop a dropped payload on its own
 
 On Apple Silicon a Mach-O must be at least ad-hoc signed to run, so a realistic dropped payload is
 signed *after* it lands:
@@ -115,11 +128,11 @@ codesign -s - -f /tmp/redoubt-demo      # what a real macOS payload does
 /tmp/redoubt-demo 300 &                  # unsigned-provenance binary, launched from /tmp
 
 cargo run -p redoubtctl -- decisions --limit 5
-# → [DENY] score 0.94 …  · launched from a suspicious directory
+# → [STOP] score 0.94 …  · launched from a suspicious directory
 #                         · unsigned/unknown provenance
-#                         · rarely seen on this host (rarity 1.00) — anomalous vs. the baseline
+#                         · never seen on this host — anomalous vs. the learned baseline
 
-cargo run -p redoubtctl -- kill <pid>    # the command→action path the web console will reuse
+cargo run -p redoubtctl -- kill <pid>    # in enforce mode Redoubt does this itself
 ```
 
 ### 2 · Trip a honeytoken (active deception)
@@ -156,11 +169,11 @@ redoubtctl alerts     # → [CRIT] T1543.001  Persistence foothold in a staging 
 rm ~/Library/LaunchAgents/com.evil.persist.plist   # clean up the simulation
 ```
 
-### 4 · Prove it against an autonomous attacker
+### 4 · Agent vs. agent — prove it against an autonomous attacker
 
 ```sh
 cargo run -p redoubt-redteam            # an attacker agent runs 7 campaigns (incl. a closed-loop
-                                        # adaptive kill-chain) vs. 3 defender architectures
+                                        # adaptive kill-chain that mutates when it's caught)
 # → Static classifier  2/7    Naive adaptive  2/7    Redoubt  7/7
 ```
 
@@ -181,47 +194,41 @@ The daemon loads the baked-in model by default, or a `~/.redoubt/model.json` ove
 
 ## Workspace
 
-The brain is one crate among many, but it's the one everything else exists to serve.
-
 | Crate | Role |
 | --- | --- |
-| **`redoubt-brain`** | **The star** — feature extraction, the adaptive `HostBaseline`, the trained model, the allow/deny decision. |
+| `redoubt-brain` | The autonomous decision engine: per-host adaptive learning + the trained model that judges each event and decides whether to let it run, act on it, or escalate. |
 | `redoubt-core` | Shared vocabulary: `Event`, `Features`, `Decision`, `Policy`, `Verdict`. |
 | `redoubt-train` | Offline training pipeline that regenerates the shipped, baked-in model. |
 | `redoubt-detect` | Detection depth: real `codesign` enrichment, MITRE ATT&CK rules, YARA (`--features yara`). |
 | `redoubt-incident` | Correlates alerts + decisions into scored **incidents** with a rationale + playbook trigger. |
-| `redoubt-strategist` | On-device Tier-2 reasoning (ours, *no cloud LLM*): attack pattern, objective, priority, actions. |
+| `redoubt-strategist` | On-device analyst (ours, *no cloud LLM*): names the attack pattern, objective, priority, actions. |
 | `redoubt-deception` | Active deception: plants credential honeytokens, raises a Critical `T1552` alert when bait is touched. |
 | `redoubt-selfdefense` | Protects the protector: tamper-detects Redoubt's own binary/agent, flags force-kill restarts, ransomware canary. |
 | `redoubt-hunt` | Proactive hunting: sweeps persistence surfaces (T1543/T1547), polls connections for C2/exfil beacons (T1071). |
-| `redoubt-redteam` | Agent-vs-agent proving ground: an autonomous attacker vs. three defenders across 7 campaigns. |
+| `redoubt-redteam` | Agent-vs-agent proving ground: an autonomous attacker vs. three defender architectures across 7 campaigns. |
 | `redoubt-cloud` | Outbound connector — same `Command`/`Response` protocol to a remote control plane (TCP, or TLS via `--features tls`). |
 | `redoubt-ipc` | The command protocol (`Command`/`Response`) + local client. One contract, two transports. |
-| `redoubt-respond` | The enforcing hand: guardrailed `kill` / autonomous response; quarantine / isolate next. |
+| `redoubt-respond` | The autonomous hand: guardrailed `kill` / response; quarantine / isolate next. |
 | `redoubt-sensor-poll` | Phase-0 sensor: process launches (`sysinfo`) + file changes (FSEvents), no entitlement. |
-| `redoubt-daemon` | `redoubtd` — wires sensor → detect → deception → brain → correlate → response → socket. |
+| `redoubt-daemon` | `redoubtd` — wires sensor → detect → deception → decide → correlate → act → socket. |
 | `redoubtctl` | The local CLI controller. |
 
-Planned: `redoubt-sensor-esf` (real-time Endpoint Security — needs the $100 Apple entitlement,
-deferred).
+Planned: `redoubt-sensor-esf` (real-time Endpoint Security — needs the $100 Apple entitlement).
 
 ---
 
 ## Documentation
 
-New here? Read [`00-vision.md`](docs/00-vision.md), then the [decision-brain
-deep-dive](docs/02-decision-brain.md). Full index:
-
 | Doc | What's inside |
 | --- | --- |
 | [`00-vision.md`](docs/00-vision.md) | Goal, north star, what "thinks like a specialist" means. |
 | [`01-architecture.md`](docs/01-architecture.md) | Components and the one-protocol-two-transports design. |
-| [`02-decision-brain.md`](docs/02-decision-brain.md) | The star: features, baseline, fusion, thresholds. |
+| [`02-decision-brain.md`](docs/02-decision-brain.md) | The decision engine: features, baseline, fusion, thresholds. |
 | [`03-threat-model.md`](docs/03-threat-model.md) | Attacker agents, MITRE ATT&CK coverage, baseline poisoning. |
 | [`04-roadmap.md`](docs/04-roadmap.md) | Phases and versions. |
 | [`05-command-protocol.md`](docs/05-command-protocol.md) | The agent↔controller contract. |
 | [`06-macos-esf-notes.md`](docs/06-macos-esf-notes.md) | Entitlement, signing, SIP dev mode. |
-| [`07-local-install.md`](docs/07-local-install.md) | **Run it free on your Mac** (LaunchAgent, monitor vs. enforce). |
+| [`07-local-install.md`](docs/07-local-install.md) | **Run it free on your Mac** (monitor vs. enforce). |
 | [`08-packaging.md`](docs/08-packaging.md) | **Install on macOS, Linux, or Windows 11**; the release/CI build pipeline. |
 
 ---
