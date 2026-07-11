@@ -22,6 +22,7 @@ members = [
     "crates/redoubt-redteam",
     "crates/redoubt-corpus",
     "crates/redoubt-reason",
+    "crates/redoubt-reason-train",
 ]
 
 [workspace.package]

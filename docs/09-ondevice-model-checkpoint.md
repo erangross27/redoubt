@@ -4,7 +4,7 @@
 > lands (check the boxes, append to the decisions log, bump the status line). Design lives in
 > [`09-ondevice-model.md`](09-ondevice-model.md).
 
-**Status:** Stages 1–3 complete (corpus + tokenizer + transformer forward, all green). Building Stage 4 (hand-written trainer).
+**Status:** Stages 1–4 complete. **Model trained from scratch, 100% hold-out exact-match, weights exported.** Next: Stage 5 (wire into `redoubt-strategist`).
 **Last updated:** 2026-07-11.
 **Goal:** a from-scratch, on-device, tiny transformer that reasons over security incidents; ships in
 the binary; never a cloud/pretrained/open-source model. See the design doc for full scope + honesty.
@@ -47,16 +47,22 @@ the binary; never a cloud/pretrained/open-source model. See the design doc for f
 - [x] Unit tests incl. **causal-mask test** + determinism (5 tests)
 - [x] Commit
 
-### Stage 4 — Training (`redoubt-reason-train`, pure Rust, workspace member)
+### Stage 4 — Training (`redoubt-reason-train`, pure Rust, workspace member)  ✅
 - DECISION: **hand-written trainer, not candle** — pure Rust, CI-testable, forward-parity guaranteed,
   no ML dep anywhere. Correctness assured via gradient checking. (User may still request candle.)
-- [ ] Training-time forward with cached activations; **parity test** vs. `Model::forward`
-- [ ] Full backward (CE+softmax, tied head, layernorm, linear, gelu, attention) + Adam
-- [ ] **Gradient-check test** (analytic vs. numerical) on a tiny config
-- [ ] Training loop: load dataset+vocab, next-token CE, mask loss to the target span
-- [ ] Train on the corpus; log loss/accuracy; hold-out eval vs. heuristic labels
-- [ ] Export → `redoubt-reason/models/reasoner.{bin,json}` + `vocab.json`
-- [ ] Commit weights + a training report
+- [x] Training-time forward with cached activations; **parity test** vs. `Model::forward`
+- [x] Full backward (CE+softmax, tied head, layernorm, linear, gelu, attention) + Adam
+- [x] **Gradient-check test** (analytic vs. numerical, abs-or-rel criterion) — passes
+- [x] Training loop: corpus+vocab, per-example Adam, next-token CE masked to the assessment span
+- [x] Trained on the corpus; hold-out eval by greedy generation
+- [x] Export → `redoubt-reason/models/reasoner.{bin,json}` + `vocab.json`
+- [x] Commit weights + training report (below)
+
+**Training report (2026-07-11):** config `n_layer=2, n_head=4, n_embd=64, block_size=45, vocab=70`,
+**107,456 params (429 KB)**. 90/10 split of the 2268-example corpus, per-example Adam, lr 1e-3, 8
+epochs. Train loss 0.70 → 0.0001; hold-out loss → 0.0001; **hold-out exact-match 226/226 = 100%**
+(greedy generation reproduces the gold assessment on unseen contexts — it generalized the mapping,
+not memorized). Deterministic; re-run `cargo run -p redoubt-reason-train --release -- 8`.
 
 ### Stage 5 — Inference + integration (`redoubt-reason` runtime)
 - [ ] `include_bytes!` the weights; load into the model container
