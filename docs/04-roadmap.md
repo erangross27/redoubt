@@ -45,9 +45,11 @@ backend if linear capacity runs out, and poisoning-hardened online adaptation.
 
 ### Phase 2b — retrain & harden (extends the shipped model above)
 
+- ✅ Baseline-poisoning hardening on the `learn()` path — trust-weighting, per-path rate limiting,
+  and a rapid-familiarization tell that makes spamming backfire. *Verified live.*
 - Retrain the shipped model on real `Event` telemetry once the ESF sensor collects it.
 - Optional `tract`/ONNX backend behind the same `score` call if linear capacity runs out.
-- Baseline-poisoning hardening on the `learn()` path (trust-weighting, decay caps).
+- Still ahead: low-confidence bootstrap discounting and per-path decay caps.
 
 ## Phase 3 — Response + incident correlation — v0.4
 

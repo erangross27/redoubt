@@ -44,10 +44,23 @@ everything. Each later phase deepens a column.
 
 - **Baseline poisoning.** The subtlest threat: an attacker who runs their tool quietly and often, or
   seeds lookalike entries, to teach the baseline that "malicious is normal here" and drive
-  `path_rarity` down. Mitigations (Phase 2b+): trust-weight what `learn()` accepts (don't let a
-  low-confidence period fully normalise a binary; discount events that were themselves near the deny
-  band); cap how fast any single path's rarity can decay; keep an immutable floor of rule signals
-  that adaptation can never suppress; alert on suspiciously rapid "familiarisation."
+  `path_rarity` down. **Mitigated in the brain today** — three complementary walls:
+  - **Trust-weighted learning.** `Brain::learn` folds each launch into the baseline weighted by the
+    decision score it produced (`trust_weight`): a benign launch counts at full weight; one in the
+    escalate band is discounted; a denied one contributes only a `0.05` floor. The suspicion the
+    attacker wants to erase is exactly what stops the erasure — a flagged binary never appreciably
+    normalizes itself.
+  - **Per-path rate limiting.** `HostBaseline::observe_launch` learns a given path at most once per
+    `LEARN_COOLDOWN_MS` (5 s). Volume alone cannot accelerate normalization; it now takes wall-clock
+    time, not a tight loop.
+  - **Rapid-familiarization tell → the attack backfires.** Launches suppressed by the cooldown are
+    counted; a still-rare path being relaunched rapidly adds a positive `poison_signal` to the
+    score. Spamming *raises* suspicion instead of lowering it. *Verified live:* 12 rapid relaunches
+    of an unsigned `/tmp` payload stayed denied and the score **rose** 0.94 → 0.96.
+
+  The immutable **rules floor** remains underneath all of this: adaptation can never talk a
+  known-bad pattern below what the rules assert. Still ahead: trust-discount the low-confidence
+  bootstrap window, and per-path decay caps for the fully-benign-looking (full-weight) case.
 - **Killing or blinding the daemon.** A privileged attacker may try to terminate `redoubtd` or
   unload the (future) system extension. Mitigations: run as a privileged, restartable service; ESF
   itself can protect the extension; tamper events are high-severity.

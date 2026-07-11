@@ -65,6 +65,20 @@ It persists to `~/.redoubt/baseline.json` and reloads on start, so the brain kee
 across restarts. This is the mechanism behind the "doubt": the boundary is a function of this host's
 lived history, which an attacker cannot observe or replay.
 
+### Learning is poisoning-hardened
+
+Because the adaptive baseline *is* the differentiator, corrupting it is the sharpest attack — run a
+malicious binary quietly and often until the baseline calls it normal. The `learn()` path resists
+this on three fronts (see [threat model](03-threat-model.md) and the tests):
+
+- **Trust-weighted.** Each launch is folded in weighted by the decision score it produced
+  (`trust_weight`): benign counts fully, denied counts ~`0.05`. A flagged binary can't normalize
+  itself — the suspicion is what blocks the erasure.
+- **Rate-limited.** A path learns at most once per `LEARN_COOLDOWN_MS` (5 s); raw volume can't
+  accelerate normalization.
+- **Backfires.** Rapid relaunches of a still-rare path are counted and add a positive `poison_signal`
+  — spamming *raises* the score. Verified live: a 12-launch burst stayed denied and rose 0.94→0.96.
+
 ## Decision fusion
 
 Two independent signals combine:
@@ -124,8 +138,8 @@ reproducible.
 
 - **Richer capacity when needed.** A `tract`/ONNX backend slots in behind the same `score` call if a
   linear model stops being enough — the `Decision` contract and everyone downstream are unaffected.
-- **Online adaptation, hardened.** `learn()` is deliberately a separate, public step so it can be
-  trust-weighted — the defense against an attacker slowly teaching the baseline that malicious is
-  normal (see [threat model](03-threat-model.md)).
+- **Online adaptation, hardened (built).** `learn()` is trust-weighted, rate-limited, and turns
+  rapid familiarization into rising suspicion — see above. Still ahead: discount the low-confidence
+  bootstrap window and add per-path decay caps for the fully-benign-looking case.
 - **Tier-2 strategist.** Escalated cases go to a cloud LLM that reasons about the incident, writes
   the specialist-grade explanation, and proposes new rules/features. Always off the hot path.

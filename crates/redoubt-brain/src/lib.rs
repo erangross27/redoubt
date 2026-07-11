@@ -34,17 +34,36 @@ pub const ESCALATE_THRESHOLD: f32 = 0.45;
 /// How many launches the baseline needs before the brain reports full confidence.
 pub const CONFIDENCE_SATURATION: f32 = 500.0;
 
+/// Anti-spam cooldown: a given path is folded into the baseline at most once per this window.
+/// Defeats brute-force poisoning — an attacker cannot accelerate normalization by launching the
+/// same binary thousands of times in a tight loop; it now takes wall-clock time, not raw volume.
+pub const LEARN_COOLDOWN_MS: u64 = 5_000;
+
+/// What the baseline remembers about one executable path.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PathStat {
+    /// Trust-weighted observation count. Benign launches add ~1.0; suspicious ones add almost
+    /// nothing, so a flagged binary can never quietly normalize itself. Rarity = 1 / (1 + weight).
+    pub weight: f64,
+    /// Wall-clock ms of the last launch folded in — enforces [`LEARN_COOLDOWN_MS`].
+    pub last_learned_ms: u64,
+    /// Launches ignored by the cooldown. A high value on a still-rare path is itself a
+    /// poisoning tell (rapid repeated launches of something not yet trusted).
+    pub suppressed: u64,
+}
+
 /// What the brain has learned about *this* host — the online, adaptive part.
 ///
 /// It is deliberately tiny and serializable so it persists across restarts and keeps getting
 /// smarter. Each observation nudges it toward the host's normal; anything far from that normal
-/// scores as anomalous.
+/// scores as anomalous. Learning is *trust-weighted* and *rate-limited* so the adaptivity that
+/// makes Redoubt unpredictable cannot itself be turned into an attack (see docs/03-threat-model.md).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostBaseline {
-    /// Total process launches observed — drives confidence ("still learning" vs "settled in").
+    /// Total launches actually folded in — drives confidence ("still learning" vs "settled in").
     pub total_launches: u64,
-    /// How many times each executable path has been seen. Rarity = 1 / (1 + count).
-    pub path_counts: HashMap<String, u64>,
+    /// Per-path trust-weighted statistics. Rarity = 1 / (1 + weight).
+    pub paths: HashMap<String, PathStat>,
     /// Launches per hour-of-day (UTC bucket) — cheap time-of-day context.
     pub hour_histogram: [u64; 24],
 }
@@ -52,17 +71,36 @@ pub struct HostBaseline {
 impl HostBaseline {
     /// How rare this executable path is on this host: 1.0 on first sight, →0 as it recurs.
     pub fn path_rarity(&self, path: &str) -> f32 {
-        let count = *self.path_counts.get(path).unwrap_or(&0);
-        1.0 / (1.0 + count as f32)
+        let weight = self.paths.get(path).map(|s| s.weight).unwrap_or(0.0);
+        (1.0 / (1.0 + weight)) as f32
     }
 
-    /// Record a launch into the baseline (the online-learning step).
-    pub fn observe_launch(&mut self, path: &str, hour: usize) {
-        *self.path_counts.entry(path.to_string()).or_insert(0) += 1;
+    /// How many launches of `path` the cooldown has suppressed — a rapid-familiarization tell.
+    pub fn suppressed_launches(&self, path: &str) -> u64 {
+        self.paths.get(path).map(|s| s.suppressed).unwrap_or(0)
+    }
+
+    /// Fold a launch into the baseline with a trust `weight` in `[0, 1]`, at time `now_ms`.
+    ///
+    /// Returns `true` if it was learned, `false` if the per-path cooldown suppressed it. Trust
+    /// weighting and rate limiting together are the poisoning defense: a suspicious launch barely
+    /// moves the weight even once, and no path can be advanced faster than once per cooldown.
+    pub fn observe_launch(&mut self, path: &str, hour: usize, weight: f64, now_ms: u64) -> bool {
+        let stat = self.paths.entry(path.to_string()).or_default();
+
+        // First sight (last_learned_ms == 0) always learns; afterwards enforce the cooldown.
+        if stat.last_learned_ms != 0 && now_ms.saturating_sub(stat.last_learned_ms) < LEARN_COOLDOWN_MS {
+            stat.suppressed = stat.suppressed.saturating_add(1);
+            return false;
+        }
+
+        stat.weight += weight.clamp(0.0, 1.0);
+        stat.last_learned_ms = now_ms.max(1); // keep 1 as the "seen" sentinel even at ts 0
         self.total_launches = self.total_launches.saturating_add(1);
         if hour < 24 {
             self.hour_histogram[hour] = self.hour_histogram[hour].saturating_add(1);
         }
+        true
     }
 
     /// Confidence in [0.05, 1.0] — grows with evidence, never fully zero.
@@ -150,17 +188,26 @@ impl Brain {
     pub fn assess(&mut self, event: &Event) -> Decision {
         let features = features::extract(event, &self.policy, &self.baseline);
         let decision = self.decide(event, &features);
-        self.learn(event);
+        // Learn *after* deciding, weighted by how benign the decision was — so the brain never
+        // teaches itself that something it just flagged is normal.
+        self.learn(event, decision.score);
         decision
     }
 
-    /// Fold an event into the host baseline. Public so a caller can trust-weight what learns
-    /// (Phase 2b hardens this against baseline-poisoning attacks).
-    pub fn learn(&mut self, event: &Event) {
+    /// Fold an event into the host baseline, trust-weighted by the decision `score` it produced.
+    ///
+    /// This is the poisoning-hardened online-learning step. A benign launch (`score` below the
+    /// escalate band) counts at full weight; a suspicious one is discounted toward a small floor,
+    /// so an attacker running a flagged binary quietly and often cannot erode its own anomaly
+    /// signal. The per-path cooldown in [`HostBaseline::observe_launch`] adds a second wall: volume
+    /// alone can't accelerate normalization. Kept public so a future sensor can feed labeled
+    /// telemetry with its own trust weighting.
+    pub fn learn(&mut self, event: &Event, score: f32) {
         if let EventKind::ProcessLaunched(p) = &event.kind {
             let exe = exe_path(p);
             let hour = ((event.ts_ms / 3_600_000) % 24) as usize;
-            self.baseline.observe_launch(&exe, hour);
+            self.baseline
+                .observe_launch(&exe, hour, trust_weight(score), event.ts_ms);
         }
     }
 
@@ -205,6 +252,22 @@ impl Brain {
             ));
         }
 
+        // Rapid-familiarization tell: a path that is still rare yet being launched in a tight loop
+        // is the fingerprint of a poisoning attempt (trying to spam its way to "normal"). The
+        // cooldown already refuses to learn from the flood; here we turn the flood into a *rising*
+        // suspicion signal, so the attack backfires instead of merely failing.
+        let mut poison_signal = 0.0f32;
+        if let Some(exe) = event_exe(event) {
+            let suppressed = self.baseline.suppressed_launches(&exe);
+            if suppressed >= 3 && f.path_rarity > 0.5 {
+                poison_signal = 0.35;
+                reasons.push(format!(
+                    "rapid repeated launches of a still-unfamiliar binary ({suppressed} suppressed) \
+                     — looks like an attempt to normalize it (baseline-poisoning)"
+                ));
+            }
+        }
+
         // The scorer component. With a trained model loaded, its learned probability replaces the
         // hand-tuned heuristic — the model is the star. Without one, fall back to the heuristic
         // anomaly signal so the brain still works out of the box.
@@ -223,11 +286,13 @@ impl Brain {
             }
         };
 
-        // Noisy-OR fusion: the rules floor and the scorer combine toward 1.0, so a couple of strong
-        // indicators (e.g. unsigned + launched from /tmp) push past the deny threshold even when no
-        // single one is decisive. A quiet, fully-learned host stays near 0. The rules floor means
-        // the model can never talk a known-bad pattern *down* below what the rules already assert.
-        let score = (1.0 - (1.0 - rule) * (1.0 - component)).clamp(0.0, 1.0);
+        // Noisy-OR fusion: the rules floor, the scorer, and the anti-poisoning signal combine
+        // toward 1.0, so a couple of strong indicators (e.g. unsigned + launched from /tmp) push
+        // past the deny threshold even when no single one is decisive. A quiet, fully-learned host
+        // stays near 0. The rules floor means the model can never talk a known-bad pattern *down*
+        // below what the rules already assert.
+        let score =
+            (1.0 - (1.0 - rule) * (1.0 - component) * (1.0 - poison_signal)).clamp(0.0, 1.0);
         let confidence = self.baseline.confidence();
         let verdict = if score >= DENY_THRESHOLD {
             Verdict::Deny
@@ -258,6 +323,32 @@ pub(crate) fn exe_path(p: &ProcessInfo) -> String {
     p.exe.clone().unwrap_or_else(|| p.name.clone())
 }
 
+/// The executable identity an event concerns, for process launches (else `None`).
+fn event_exe(event: &Event) -> Option<String> {
+    match &event.kind {
+        EventKind::ProcessLaunched(p) => Some(exe_path(p)),
+        _ => None,
+    }
+}
+
+/// Trust weight for folding a launch into "normal", from the decision score it produced.
+///
+/// Below the escalate band a launch looks benign and counts fully (`1.0`); across the escalate
+/// band it ramps down; at or above the deny threshold it contributes only a small floor (`0.05`),
+/// so the brain never appreciably learns that something it flagged is normal. This is the core of
+/// the poisoning defense — the very suspicion an attacker wants to erase is what blocks the erasure.
+pub fn trust_weight(score: f32) -> f64 {
+    let w = if score < ESCALATE_THRESHOLD {
+        1.0
+    } else if score >= DENY_THRESHOLD {
+        0.05
+    } else {
+        let t = (score - ESCALATE_THRESHOLD) / (DENY_THRESHOLD - ESCALATE_THRESHOLD);
+        1.0 - 0.95 * t
+    };
+    w as f64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +365,13 @@ mod tests {
         }))
     }
 
+    /// A launch at an explicit timestamp, so tests can space observations past the learn cooldown.
+    fn launch_at(name: &str, exe: &str, ts_ms: u64) -> Event {
+        let mut e = launch(name, exe, None);
+        e.ts_ms = ts_ms;
+        e
+    }
+
     #[test]
     fn denies_unsigned_binary_from_tmp() {
         let mut brain = Brain::with_defaults();
@@ -285,15 +383,19 @@ mod tests {
     #[test]
     fn benign_system_binary_is_allowed_and_score_falls_as_host_learns() {
         let mut brain = Brain::with_defaults();
-        let first = brain.assess(&launch("bash", "/bin/bash", None)).score;
-        // Run it many more times; the baseline should treat it as normal.
+        let first = brain.assess(&launch_at("bash", "/bin/bash", 0)).score;
+        // Run it many more times, spaced past the learn cooldown so each observation counts; the
+        // baseline should increasingly treat it as normal.
         let mut last = first;
-        for _ in 0..50 {
-            last = brain.assess(&launch("bash", "/bin/bash", None)).score;
+        for i in 1..=50 {
+            let ts = i * (LEARN_COOLDOWN_MS + 1);
+            last = brain.assess(&launch_at("bash", "/bin/bash", ts)).score;
         }
         assert!(last <= first, "score should not rise as the host learns");
         assert_eq!(
-            brain.assess(&launch("bash", "/bin/bash", None)).verdict,
+            brain
+                .assess(&launch_at("bash", "/bin/bash", 60 * (LEARN_COOLDOWN_MS + 1)))
+                .verdict,
             Verdict::Allow
         );
     }
@@ -322,11 +424,75 @@ mod tests {
     #[test]
     fn baseline_round_trips_through_disk() {
         let mut base = HostBaseline::default();
-        base.observe_launch("/bin/ls", 9);
+        assert!(base.observe_launch("/bin/ls", 9, 1.0, 1_000));
         let f = tempfile::NamedTempFile::new().unwrap();
         base.save(f.path()).unwrap();
         let loaded = HostBaseline::load(f.path());
         assert_eq!(loaded.total_launches, 1);
         assert!(loaded.path_rarity("/bin/ls") < 1.0);
+    }
+
+    #[test]
+    fn trust_weight_discounts_suspicious_launches() {
+        assert!((trust_weight(0.0) - 1.0).abs() < 1e-6); // clearly benign → full weight
+        assert!((trust_weight(0.90) - 0.05).abs() < 1e-6); // denied → negligible weight
+        let mid = trust_weight((ESCALATE_THRESHOLD + DENY_THRESHOLD) / 2.0);
+        assert!(mid > 0.05 && mid < 1.0, "escalate-band weight should ramp: {mid}");
+    }
+
+    #[test]
+    fn cooldown_rate_limits_learning_per_path() {
+        let mut base = HostBaseline::default();
+        assert!(base.observe_launch("/tmp/x", 0, 1.0, 1_000)); // first sight learns
+        assert!(!base.observe_launch("/tmp/x", 0, 1.0, 1_500)); // within cooldown → suppressed
+        assert!(!base.observe_launch("/tmp/x", 0, 1.0, 2_000)); // still within → suppressed
+        assert!(base.observe_launch("/tmp/x", 0, 1.0, 1_000 + LEARN_COOLDOWN_MS + 1)); // past → learns
+        assert_eq!(base.total_launches, 2, "only two observations should have counted");
+        assert_eq!(base.suppressed_launches("/tmp/x"), 2);
+    }
+
+    /// The headline property: an attacker who runs a flagged binary quietly and often cannot
+    /// normalize it. After a burst of repeated launches it must still be denied.
+    #[test]
+    fn poisoning_cannot_normalize_a_flagged_binary() {
+        let mut brain = Brain::with_defaults().with_model(LinearModel::embedded());
+        let mut last = None;
+        // 200 launches of the same unsigned /tmp payload, spaced past the cooldown (so learning is
+        // *not* the thing stopping it) — the trust weighting keeps each contribution negligible.
+        for i in 0..200 {
+            let ts = i * (LEARN_COOLDOWN_MS + 1);
+            last = Some(brain.assess(&launch_at("x9f3ka", "/tmp/x9f3ka", ts)));
+        }
+        let d = last.unwrap();
+        assert_eq!(d.verdict, Verdict::Deny, "flagged binary was normalized (score {})", d.score);
+        assert!(d.score >= DENY_THRESHOLD, "score eroded to {}", d.score);
+    }
+
+    /// Brute-force spamming (many launches inside the cooldown) should *raise* suspicion via the
+    /// rapid-familiarization tell, not lower it.
+    #[test]
+    fn rapid_relaunch_raises_suspicion() {
+        // Use the heuristic brain (no model) so the anti-poisoning signal is the visible driver.
+        let mut brain = Brain::with_defaults();
+        // A signed-but-unknown, high-entropy binary in a non-suspicious dir: rare, mild on its own.
+        let exe = "/opt/vendor/x9f3kaQ7zL";
+        let baseline_score = brain.assess(&launch_at("x9f3kaQ7zL", exe, 0)).score;
+        // Hammer it inside the cooldown window (same ts) → suppressed launches accumulate.
+        let mut d = None;
+        for _ in 0..6 {
+            d = Some(brain.assess(&launch_at("x9f3kaQ7zL", exe, 10)));
+        }
+        let flooded = d.unwrap();
+        assert!(
+            flooded.reasons.iter().any(|r| r.contains("baseline-poisoning")),
+            "expected a poisoning tell, got {:?}",
+            flooded.reasons
+        );
+        assert!(
+            flooded.score > baseline_score,
+            "spamming should raise suspicion: {} !> {}",
+            flooded.score,
+            baseline_score
+        );
     }
 }
