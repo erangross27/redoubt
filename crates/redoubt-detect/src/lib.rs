@@ -88,6 +88,7 @@ mod tests {
     use super::*;
     use redoubt_core::{ProcessInfo, SignatureStatus};
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn enrich_fills_apple_signature_for_platform_binary() {
         let engine = DetectionEngine::new();
@@ -108,6 +109,8 @@ mod tests {
         }
     }
 
+    // Uses /tmp, which is a staging dir on macOS and Linux but not Windows.
+    #[cfg(unix)]
     #[test]
     fn detect_tags_a_tmp_launch() {
         let engine = DetectionEngine::new();

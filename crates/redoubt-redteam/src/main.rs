@@ -570,8 +570,9 @@ fn scenario_credential_theft() -> Scenario {
             .unwrap_or_else(|| "/Users/victim/.aws/credentials".to_string());
         // Simulate the tamper the way the daemon would see it (the decoy's bytes actually change).
         if d.decoy_path().is_some() {
-            use std::os::unix::fs::PermissionsExt;
+            #[cfg(unix)]
             if let Ok(meta) = std::fs::metadata(&touched) {
+                use std::os::unix::fs::PermissionsExt;
                 let mut perms = meta.permissions();
                 perms.set_mode(0o600);
                 let _ = std::fs::set_permissions(&touched, perms);
@@ -785,8 +786,9 @@ fn run_adaptive_campaign(d: &mut dyn Defender) -> (Vec<Step>, CampaignOutcome) {
         .unwrap_or_else(|| "/Users/victim/.aws/credentials".to_string());
     if d.decoy_path().is_some() {
         // Actually change the bait's bytes, the way the daemon would observe a tamper.
-        use std::os::unix::fs::PermissionsExt;
+        #[cfg(unix)]
         if let Ok(meta) = std::fs::metadata(&cred_path) {
+            use std::os::unix::fs::PermissionsExt;
             let mut perms = meta.permissions();
             perms.set_mode(0o600);
             let _ = std::fs::set_permissions(&cred_path, perms);

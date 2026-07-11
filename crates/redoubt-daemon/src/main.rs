@@ -18,12 +18,9 @@ use redoubt_core::{
 use redoubt_selfdefense::{RansomwareCanary, SelfDefense};
 use redoubt_hunt::{BeaconScan, PersistenceSweep};
 use redoubt_detect::DetectionEngine;
-use redoubt_ipc::{
-    default_socket_path, read_msg, runtime_dir, write_msg, Command, Response,
-};
+use redoubt_ipc::{read_msg, runtime_dir, write_msg, Command, Listener, Response, ServerStream};
 use redoubt_respond::{AutoResponse, KillOutcome};
 use tokio::io::BufReader;
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 
@@ -70,7 +67,6 @@ async fn main() -> Result<()> {
     std::fs::create_dir_all(&runtime)?;
     let baseline_path = runtime.join("baseline.json");
     let model_path = runtime.join("model.json");
-    let socket_path = default_socket_path();
 
     // The brain starts from whatever it learned on previous runs, so it keeps getting smarter
     // about this host across restarts.
@@ -251,10 +247,10 @@ async fn main() -> Result<()> {
         tokio::spawn(redoubt_cloud::connect_and_serve(cfg, handler));
     }
 
-    // Command socket.
-    let _ = std::fs::remove_file(&socket_path); // clear a stale socket from a previous run
-    let listener = UnixListener::bind(&socket_path)?;
-    info!(socket = %socket_path.display(), "redoubtd listening for commands");
+    // Command endpoint — a Unix domain socket on Unix, a Windows named pipe on Windows; the same
+    // newline-JSON protocol travels over either, and neither listens on a network interface.
+    let listener = Listener::bind_default().await?;
+    info!("redoubtd listening for commands");
 
     tokio::select! {
         result = accept_loop(listener, state.clone()) => {
@@ -274,9 +270,9 @@ async fn main() -> Result<()> {
     // launchctl, or Ctrl-C) is not later mistaken for a force-kill. Only an uncatchable SIGKILL —
     // the tool of an attacker disabling us — now leaves the sentinel behind.
     selfdef.mark_clean_shutdown();
-    // Persist everything the brain learned before we go.
+    // Persist everything the brain learned before we go. (The command endpoint is cleaned up by the
+    // next start's bind — we can't rely on Drop here because we exit the process directly below.)
     state.lock().await.save();
-    let _ = std::fs::remove_file(&socket_path);
     info!("redoubtd stopped");
     // Everything persistent is flushed and the run sentinel cleared, so this is a *clean* stop.
     // Exit promptly rather than returning: the FSEvents file-watcher lives in a blocking task parked
@@ -287,9 +283,9 @@ async fn main() -> Result<()> {
 }
 
 /// Accept controller connections forever, one task per connection.
-async fn accept_loop(listener: UnixListener, state: Shared) -> Result<()> {
+async fn accept_loop(mut listener: Listener, state: Shared) -> Result<()> {
     loop {
-        let (stream, _addr) = listener.accept().await?;
+        let stream = listener.accept().await?;
         let state = state.clone();
         tokio::spawn(async move {
             if let Err(e) = handle_conn(stream, state).await {
@@ -300,7 +296,7 @@ async fn accept_loop(listener: UnixListener, state: Shared) -> Result<()> {
 }
 
 /// Serve one controller connection: read commands, dispatch, reply, until the peer disconnects.
-async fn handle_conn(stream: UnixStream, state: Shared) -> Result<()> {
+async fn handle_conn(stream: ServerStream, state: Shared) -> Result<()> {
     let mut io = BufReader::new(stream);
     while let Some(cmd) = read_msg::<_, Command>(&mut io).await? {
         let response = dispatch(cmd, &state).await;

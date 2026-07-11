@@ -59,17 +59,36 @@ impl SelfDefense {
         let mut files: Vec<(PathBuf, &'static str)> = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                let ctl = dir.join("redoubtctl");
+                let ctl_name = if cfg!(windows) {
+                    "redoubtctl.exe"
+                } else {
+                    "redoubtctl"
+                };
+                let ctl = dir.join(ctl_name);
                 if ctl.exists() {
                     files.push((ctl, "the redoubtctl controller"));
                 }
             }
             files.push((exe, "the redoubtd binary"));
         }
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-        let plist =
-            PathBuf::from(&home).join("Library/LaunchAgents/com.redoubt.redoubtd.plist");
-        files.push((plist, "the LaunchAgent that keeps Redoubt running"));
+
+        // The service definition that keeps Redoubt alive — a launchd plist (macOS) or systemd unit
+        // (Linux). On Windows the definition lives in the Task Scheduler / SCM store rather than a
+        // fingerprintable file, so we guard the binaries only there.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let home = redoubt_core::home_dir();
+            #[cfg(target_os = "macos")]
+            files.push((
+                home.join("Library/LaunchAgents/com.redoubt.redoubtd.plist"),
+                "the LaunchAgent that keeps Redoubt running",
+            ));
+            #[cfg(target_os = "linux")]
+            files.push((
+                home.join(".config/systemd/user/redoubtd.service"),
+                "the systemd unit that keeps Redoubt running",
+            ));
+        }
 
         let sd = Self::guarding(files, runtime_dir.join(".sentinel"));
         info!(guarded = sd.guarded.len(), "self-defense armed");

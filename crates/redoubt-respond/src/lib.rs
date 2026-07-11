@@ -94,7 +94,7 @@ pub enum KillOutcome {
     AlreadyGone,
 }
 
-/// Terminate `pid` with `SIGKILL`.
+/// Terminate `pid` — `SIGKILL` on Unix, `TerminateProcess` (via `taskkill`) on Windows.
 ///
 /// Refuses obviously dangerous targets (pids <= 1) so a stray command can never take down `init`
 /// or sweep a whole process group. Returns [`KillOutcome::AlreadyGone`] if the process has already
@@ -103,13 +103,27 @@ pub fn kill_process(pid: i32) -> Result<KillOutcome> {
     if pid <= 1 {
         bail!("refusing to kill pid {pid}: reserved/unsafe target");
     }
+    #[cfg(unix)]
+    {
+        kill_unix(pid)
+    }
+    #[cfg(windows)]
+    {
+        kill_windows(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        bail!("process termination is not supported on this platform")
+    }
+}
 
+#[cfg(unix)]
+fn kill_unix(pid: i32) -> Result<KillOutcome> {
     // SAFETY: `kill(2)` is a plain syscall with no memory effects; we only read `errno` after.
     let rc = unsafe { libc::kill(pid, libc::SIGKILL) };
     if rc == 0 {
         return Ok(KillOutcome::Signalled);
     }
-
     let err = std::io::Error::last_os_error();
     match err.raw_os_error() {
         Some(libc::ESRCH) => Ok(KillOutcome::AlreadyGone),
@@ -118,20 +132,53 @@ pub fn kill_process(pid: i32) -> Result<KillOutcome> {
     }
 }
 
+/// Windows has no signals; `taskkill /F` maps to `TerminateProcess`. Exit code 128 means the pid was
+/// not found (already gone); anything else non-zero is a real failure (usually access denied).
+#[cfg(windows)]
+fn kill_windows(pid: i32) -> Result<KillOutcome> {
+    use std::process::Command;
+    let out = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .output()?;
+    match out.status.code() {
+        Some(0) => Ok(KillOutcome::Signalled),
+        Some(128) => Ok(KillOutcome::AlreadyGone),
+        _ => bail!(
+            "failed to kill pid {pid}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+    }
+}
+
 /// Executable path prefixes that are never quarantined — moving or disabling a system binary would
-/// harm the OS far more than any payload. Mirrors the never-kill list in spirit.
-const NEVER_QUARANTINE_PREFIXES: &[&str] =
-    &["/System/", "/usr/", "/bin/", "/sbin/", "/Applications/", "/Library/Apple/"];
+/// harm the OS far more than any payload. Mirrors the never-kill list in spirit. Covers all three
+/// OSes; a prefix that can't occur on the running platform simply never matches.
+const NEVER_QUARANTINE_PREFIXES: &[&str] = &[
+    // macOS / Unix
+    "/System/",
+    "/usr/",
+    "/bin/",
+    "/sbin/",
+    "/lib/",
+    "/etc/",
+    "/Applications/",
+    "/Library/Apple/",
+    // Windows (case-insensitive match handled below)
+    "C:\\Windows",
+    "C:\\Program Files",
+];
 
-/// Move a suspicious file into the quarantine directory and strip its executable bits, so it can no
-/// longer run but is preserved for inspection (reversible, unlike deletion).
+/// Move a suspicious file into the quarantine directory and (on Unix) strip its executable bits, so
+/// it can no longer run but is preserved for inspection (reversible, unlike deletion).
 ///
-/// Free and local — no entitlement. Refuses to touch system/Apple locations. Returns the path the
-/// file was moved to. The daemon passes `~/.redoubt/quarantine` as `quarantine_dir`.
+/// Free and local — no entitlement. Refuses to touch system locations. Returns the path the file
+/// was moved to. The daemon passes `~/.redoubt/quarantine` as `quarantine_dir`.
 pub fn quarantine_file(path: &str, quarantine_dir: &std::path::Path) -> Result<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-
-    if NEVER_QUARANTINE_PREFIXES.iter().any(|p| path.starts_with(p)) {
+    let path_cmp = path.to_ascii_lowercase();
+    if NEVER_QUARANTINE_PREFIXES
+        .iter()
+        .any(|p| path_cmp.starts_with(&p.to_ascii_lowercase()))
+    {
         bail!("refusing to quarantine a system path: {path}");
     }
     let src = std::path::Path::new(path);
@@ -140,17 +187,17 @@ pub fn quarantine_file(path: &str, quarantine_dir: &std::path::Path) -> Result<s
     }
 
     std::fs::create_dir_all(quarantine_dir)?;
-    // Derive a collision-resistant destination name from the file name plus its inode, so two
+    // Derive a collision-resistant destination name from the file name plus an identity key, so two
     // different payloads with the same basename don't clobber each other.
     let base = src.file_name().and_then(|s| s.to_str()).unwrap_or("payload");
-    let ino = std::fs::metadata(src).map(|m| {
-        use std::os::unix::fs::MetadataExt;
-        m.ino()
-    })?;
-    let dest = quarantine_dir.join(format!("{base}.{ino}.quarantined"));
+    let key = quarantine_key(src)?;
+    let dest = quarantine_dir.join(format!("{base}.{key}.quarantined"));
 
     // Strip exec bits first (so it's inert even if the move is observed mid-flight), then move.
+    // Windows has no exec bit; the move alone removes it from its launch location.
+    #[cfg(unix)]
     if let Ok(meta) = std::fs::metadata(src) {
+        use std::os::unix::fs::PermissionsExt;
         let mut perms = meta.permissions();
         perms.set_mode(perms.mode() & !0o111);
         let _ = std::fs::set_permissions(src, perms);
@@ -164,6 +211,24 @@ pub fn quarantine_file(path: &str, quarantine_dir: &std::path::Path) -> Result<s
         .map_err(|e| anyhow::anyhow!("failed to quarantine {path}: {e}"))?;
 
     Ok(dest)
+}
+
+/// A collision-resistant identity for a file: its inode on Unix, or size ⊕ mtime elsewhere.
+#[cfg(unix)]
+fn quarantine_key(src: &std::path::Path) -> Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::metadata(src)?.ino())
+}
+#[cfg(not(unix))]
+fn quarantine_key(src: &std::path::Path) -> Result<u64> {
+    let m = std::fs::metadata(src)?;
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Ok(m.len() ^ (mtime << 20))
 }
 
 #[cfg(test)]
@@ -239,6 +304,7 @@ mod tests {
         assert!(matches!(r, AutoResponse::Skip { .. }));
     }
 
+    #[cfg(unix)]
     #[test]
     fn quarantine_moves_and_disables_a_file() {
         let dir = std::env::temp_dir().join(format!("redoubt-quar-test-{}", std::process::id()));
@@ -262,6 +328,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_to_quarantine_system_paths() {
         let qdir = std::env::temp_dir().join("redoubt-quar-never");

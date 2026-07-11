@@ -19,6 +19,23 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// The current user's home directory, cross-platform: `$HOME` on Unix, `%USERPROFILE%` on Windows.
+/// Falls back to a sensible default so callers never panic on a missing environment.
+pub fn home_dir() -> std::path::PathBuf {
+    let raw = if cfg!(windows) {
+        std::env::var("USERPROFILE")
+    } else {
+        std::env::var("HOME")
+    };
+    std::path::PathBuf::from(raw.unwrap_or_else(|_| {
+        if cfg!(windows) {
+            "C:\\Users\\Default".to_string()
+        } else {
+            "/tmp".to_string()
+        }
+    }))
+}
+
 /// Severity of an alert, ordered from least to most urgent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -248,16 +265,36 @@ fn default_auto_kill_score() -> f32 {
 }
 
 /// Process names the brain must never auto-kill, regardless of verdict — killing any of these
-/// would harm the system or Redoubt itself.
+/// would harm the system or Redoubt itself. Covers all three OSes so a policy is safe wherever it
+/// runs (e.g. terminating `lsass.exe`/`csrss.exe` would bugcheck Windows).
 fn default_protected_names() -> Vec<String> {
     [
+        // Redoubt itself
+        "redoubtd",
+        "redoubtctl",
+        "redoubtd.exe",
+        "redoubtctl.exe",
+        // macOS
         "launchd",
         "kernel_task",
         "WindowServer",
         "loginwindow",
         "logind",
-        "redoubtd",
-        "redoubtctl",
+        // Linux
+        "systemd",
+        "init",
+        "dbus-daemon",
+        "NetworkManager",
+        // Windows — killing these is an instant bugcheck / logout
+        "System",
+        "smss.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "winlogon.exe",
+        "services.exe",
+        "lsass.exe",
+        "svchost.exe",
+        "explorer.exe",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -290,18 +327,51 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/unknown".into());
-        Policy {
-            suspicious_dirs: vec![
-                "/tmp".into(),
-                "/private/tmp".into(),
-                format!("{home}/Downloads"),
-            ],
-            watch_dirs: vec![
+        let home = home_dir().display().to_string();
+
+        // Staging directories a dropped payload runs from, and the auto-run / persistence surfaces
+        // to watch — both are OS-specific.
+        #[cfg(target_os = "macos")]
+        let (suspicious_dirs, watch_dirs) = (
+            vec!["/tmp".into(), "/private/tmp".into(), format!("{home}/Downloads")],
+            vec![
                 format!("{home}/Library/LaunchAgents"),
                 "/Library/LaunchAgents".into(),
                 "/Library/LaunchDaemons".into(),
             ],
+        );
+        #[cfg(target_os = "linux")]
+        let (suspicious_dirs, watch_dirs) = (
+            vec![
+                "/tmp".into(),
+                "/var/tmp".into(),
+                "/dev/shm".into(),
+                format!("{home}/Downloads"),
+            ],
+            vec![
+                format!("{home}/.config/autostart"),
+                format!("{home}/.config/systemd/user"),
+                format!("{home}/.local/share/systemd/user"),
+            ],
+        );
+        #[cfg(target_os = "windows")]
+        let (suspicious_dirs, watch_dirs) = (
+            vec![
+                format!("{home}\\Downloads"),
+                format!("{home}\\AppData\\Local\\Temp"),
+                "C:\\Windows\\Temp".into(),
+            ],
+            vec![format!(
+                "{home}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"
+            )],
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        let (suspicious_dirs, watch_dirs): (Vec<String>, Vec<String>) =
+            (vec!["/tmp".into()], Vec::new());
+
+        Policy {
+            suspicious_dirs,
+            watch_dirs,
             enabled_rules: Vec::new(),
             enforcement: EnforcementMode::Monitor,
             auto_response_min_score: default_auto_kill_score(),

@@ -8,7 +8,6 @@
 //! per binary version, keeping it off the decision's critical path.
 
 use std::collections::HashMap;
-use std::process::Command;
 use std::sync::Mutex;
 
 use redoubt_core::SignatureStatus;
@@ -56,12 +55,26 @@ fn file_mtime(path: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Run `codesign` and classify the result. Not cached — callers should use [`SignatureCache`].
+/// Classify the code-signature of the executable at `path`. Not cached — callers should use
+/// [`SignatureCache`].
+///
+/// On macOS this shells out to `codesign` (a stock tool, no entitlement). On other platforms there
+/// is no universal, free signature oracle yet, so it returns [`SignatureStatus::Unknown`] and the
+/// brain falls back to its provenance-by-path heuristic. (Windows Authenticode / `WinVerifyTrust`
+/// and Linux package provenance are the natural slot-ins.)
+#[cfg(not(target_os = "macos"))]
+pub fn verify_signature(_path: &str) -> SignatureStatus {
+    SignatureStatus::Unknown
+}
+
+/// Run `codesign` and classify the result (macOS).
 ///
 /// Two calls are needed: `codesign -dvvv <path>` prints the signer info (Authority/flags) but
 /// combining it with `--verify` suppresses that display, so validity is checked with a separate
 /// `codesign --verify <path>`. Both are cheap and this runs at most once per binary version.
+#[cfg(target_os = "macos")]
 pub fn verify_signature(path: &str) -> SignatureStatus {
+    use std::process::Command;
     // --- Display pass: who signed it (if anyone)? ---
     let display = match Command::new("/usr/bin/codesign")
         .args(["-dvvv", path])
@@ -109,6 +122,7 @@ pub fn verify_signature(path: &str) -> SignatureStatus {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn apple_platform_binary_is_apple() {
         // /bin/ls is an Apple platform binary on every mac.
@@ -125,6 +139,7 @@ mod tests {
         ));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn cache_returns_same_verdict() {
         let cache = SignatureCache::new();

@@ -19,7 +19,6 @@
 use std::net::IpAddr;
 
 use redoubt_core::{Alert, Severity};
-use tracing::debug;
 
 /// Ports that carry the overwhelming majority of legitimate outbound traffic. A connection to one
 /// of these is never flagged on port alone.
@@ -160,7 +159,7 @@ fn lsof_connections() -> Vec<Connection> {
     {
         Ok(o) => o,
         Err(e) => {
-            debug!(error = %e, "lsof unavailable; skipping beacon hunt");
+            tracing::debug!(error = %e, "lsof unavailable; skipping beacon hunt");
             return Vec::new();
         }
     };
@@ -197,6 +196,11 @@ fn lsof_connections() -> Vec<Connection> {
 }
 
 /// Parse an `lsof`-style endpoint (`1.2.3.4:443`, `[2001:db8::1]:443`) into `(ip, port)`.
+/// Only the `lsof` path (macOS/Linux) calls this outside tests; allow it to be unused on Windows.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", test)),
+    allow(dead_code)
+)]
 fn parse_endpoint(s: &str) -> Option<(String, u16)> {
     let s = s.trim();
     if let Some(rest) = s.strip_prefix('[') {

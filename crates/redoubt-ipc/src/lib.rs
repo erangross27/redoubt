@@ -10,14 +10,13 @@
 //! reimplement in another language. It can be swapped for protobuf later without touching the
 //! [`Command`]/[`Response`] shapes.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{anyhow, Result};
 use redoubt_core::{Alert, Decision, Incident, Policy, StrategicAssessment};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 
 /// Bumped when the wire shape changes incompatibly. Reported in [`StatusReport`] so a controller
 /// can refuse to talk to a daemon it does not understand.
@@ -99,13 +98,22 @@ pub enum Response {
 
 /// The directory Redoubt keeps its runtime state in (socket, learned baseline).
 pub fn runtime_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(home).join(".redoubt")
+    redoubt_core::home_dir().join(".redoubt")
 }
 
 /// Where the daemon listens and the CLI connects by default.
+///
+/// On Unix this is a filesystem socket path; on Windows the local transport is a named pipe and this
+/// path is only used to derive state locations (the CLI connects via [`Client::connect_default`]).
 pub fn default_socket_path() -> PathBuf {
     runtime_dir().join("redoubtd.sock")
+}
+
+/// The Windows named-pipe the daemon serves on (per-user, so two accounts don't collide).
+#[cfg(windows)]
+pub fn pipe_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    format!(r"\\.\pipe\redoubtd-{user}")
 }
 
 /// Write one message as a single newline-terminated JSON line.
@@ -137,19 +145,132 @@ where
     Ok(Some(msg))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Local transport — one contract, the right native primitive per OS.
+//
+// The command protocol is byte-stream-agnostic (newline-delimited JSON over anything implementing
+// tokio's `AsyncRead`/`AsyncWrite`), so the only platform-specific part is *establishing* the
+// connection. On Unix that is a filesystem domain socket; on Windows it is a named pipe. Both are
+// local-only, owner-scoped, and never listen on a network interface.
+// ---------------------------------------------------------------------------------------------
+
+/// The server side of one accepted controller connection (a `UnixStream` on Unix, a
+/// `NamedPipeServer` on Windows). Implements `AsyncRead + AsyncWrite`.
+#[cfg(unix)]
+pub type ServerStream = tokio::net::UnixStream;
+#[cfg(windows)]
+pub type ServerStream = tokio::net::windows::named_pipe::NamedPipeServer;
+
+/// The daemon's listener for controller connections.
+pub struct Listener {
+    #[cfg(unix)]
+    inner: tokio::net::UnixListener,
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    name: String,
+    #[cfg(windows)]
+    next: Option<tokio::net::windows::named_pipe::NamedPipeServer>,
+}
+
+impl Listener {
+    /// Bind the daemon's command endpoint at the platform default location.
+    pub async fn bind_default() -> Result<Self> {
+        #[cfg(unix)]
+        {
+            let path = default_socket_path();
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let _ = std::fs::remove_file(&path); // clear a stale socket from a previous run
+            let inner = tokio::net::UnixListener::bind(&path)?;
+            Ok(Listener { inner, path })
+        }
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ServerOptions;
+            let name = pipe_name();
+            let next = ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(&name)?;
+            Ok(Listener {
+                name,
+                next: Some(next),
+            })
+        }
+    }
+
+    /// Wait for the next controller connection and return its stream.
+    pub async fn accept(&mut self) -> Result<ServerStream> {
+        #[cfg(unix)]
+        {
+            let (stream, _addr) = self.inner.accept().await?;
+            Ok(stream)
+        }
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ServerOptions;
+            // A named pipe serves one client per instance: connect the current instance, then create
+            // the next one ready for the following client before handing this one back.
+            let server = self
+                .next
+                .take()
+                .ok_or_else(|| anyhow!("named-pipe listener not initialized"))?;
+            server.connect().await?;
+            self.next = Some(ServerOptions::new().create(&self.name)?);
+            Ok(server)
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The client side of a connection to the daemon (`UnixStream` / `NamedPipeClient`).
+#[cfg(unix)]
+type ClientStream = tokio::net::UnixStream;
+#[cfg(windows)]
+type ClientStream = tokio::net::windows::named_pipe::NamedPipeClient;
+
 /// A local controller connection to the daemon. The cloud connector (Phase 4) is the same
 /// request/response loop over a different transport.
 pub struct Client {
-    io: BufReader<UnixStream>,
+    io: BufReader<ClientStream>,
 }
 
 impl Client {
-    /// Connect to a daemon listening on `path`.
-    pub async fn connect(path: &Path) -> Result<Self> {
-        let stream = UnixStream::connect(path).await.map_err(|e| {
+    /// Connect to the daemon at the platform default endpoint (Unix socket / Windows named pipe).
+    pub async fn connect_default() -> Result<Self> {
+        #[cfg(unix)]
+        {
+            Self::connect(&default_socket_path()).await
+        }
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ClientOptions;
+            let name = pipe_name();
+            let stream = ClientOptions::new().open(&name).map_err(|e| {
+                anyhow!("could not reach redoubtd at {name} ({e}). Is the daemon running?")
+            })?;
+            Ok(Client {
+                io: BufReader::new(stream),
+            })
+        }
+    }
+
+    /// Connect to a daemon listening on a specific Unix socket `path` (for `--socket` / tests).
+    #[cfg(unix)]
+    pub async fn connect(path: &std::path::Path) -> Result<Self> {
+        let stream = tokio::net::UnixStream::connect(path).await.map_err(|e| {
             anyhow!("could not reach redoubtd at {} ({e}). Is the daemon running?", path.display())
         })?;
-        Ok(Client { io: BufReader::new(stream) })
+        Ok(Client {
+            io: BufReader::new(stream),
+        })
     }
 
     /// Send one command and await its reply.

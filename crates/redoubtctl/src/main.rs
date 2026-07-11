@@ -13,7 +13,7 @@ use redoubt_core::{
     Alert, Decision, EnforcementMode, Incident, IncidentStatus, Priority, Severity,
     StrategicAssessment, Verdict,
 };
-use redoubt_ipc::{default_socket_path, Client, Command, Response, StatusReport};
+use redoubt_ipc::{Client, Command, Response, StatusReport};
 
 #[derive(Parser)]
 #[command(
@@ -22,7 +22,8 @@ use redoubt_ipc::{default_socket_path, Client, Command, Response, StatusReport};
     version
 )]
 struct Cli {
-    /// Path to the daemon's command socket (defaults to ~/.redoubt/redoubtd.sock).
+    /// Path to the daemon's command socket (Unix only; defaults to ~/.redoubt/redoubtd.sock). On
+    /// Windows the controller connects to the daemon's named pipe and this flag is ignored.
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
 
@@ -88,8 +89,7 @@ enum PolicyAction {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let socket = cli.socket.unwrap_or_else(default_socket_path);
-    let mut client = Client::connect(&socket).await?;
+    let mut client = open_client(cli.socket).await?;
 
     match cli.command {
         Cmd::Status => {
@@ -143,6 +143,20 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Connect to the daemon: honor an explicit `--socket` path on Unix; otherwise use the platform
+/// default endpoint (Unix socket / Windows named pipe).
+#[cfg(unix)]
+async fn open_client(socket: Option<PathBuf>) -> Result<Client> {
+    match socket {
+        Some(path) => Client::connect(&path).await,
+        None => Client::connect_default().await,
+    }
+}
+#[cfg(not(unix))]
+async fn open_client(_socket: Option<PathBuf>) -> Result<Client> {
+    Client::connect_default().await
 }
 
 /// Send a command and fail loudly if the daemon returned a protocol-level error.
