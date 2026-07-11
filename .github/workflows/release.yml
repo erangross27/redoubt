@@ -53,12 +53,13 @@ jobs:
           cp "target/${{ matrix.target }}/release/redoubtd"  "$out/"
           cp "target/${{ matrix.target }}/release/redoubtctl" "$out/"
           if [ "${{ runner.os }}" = "macOS" ]; then
-            cp dist/install.sh dist/uninstall.sh "$out/"
+            cp dist/install.sh dist/uninstall.sh "dist/Install-Redoubt.command" "$out/"
           else
             cp dist/linux/install.sh dist/linux/uninstall.sh "$out/"
           fi
           cp README.md LICENSE "$out/"
           chmod +x "$out"/redoubtd "$out"/redoubtctl "$out"/*.sh
+          chmod +x "$out"/*.command 2>/dev/null || true
           tar -C dist-pkg -czf "$pkg.tar.gz" "$pkg"
 
       - name: Package (Windows)
@@ -70,7 +71,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/redoubtd.exe"  "$out/"
           Copy-Item "target/${{ matrix.target }}/release/redoubtctl.exe" "$out/"
-          Copy-Item dist/windows/install.ps1, dist/windows/uninstall.ps1 "$out/"
+          Copy-Item dist/windows/install.ps1, dist/windows/uninstall.ps1, dist/windows/Install-Redoubt.bat "$out/"
           Copy-Item README.md, LICENSE "$out/"
           Compress-Archive -Path "$out/*" -DestinationPath "$pkg.zip" -Force
 

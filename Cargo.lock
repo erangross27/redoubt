@@ -1896,6 +1896,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "redoubt-corpus"
+version = "0.1.0"
+dependencies = [
+ "redoubt-core",
+ "redoubt-reason",
+ "redoubt-strategist",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "redoubt-daemon"
 version = "0.1.0"
 dependencies = [
@@ -1962,6 +1973,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "redoubt-reason"
+version = "0.1.0"
+dependencies = [
+ "redoubt-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "redoubt-reason-train"
+version = "0.1.0"
+dependencies = [
+ "redoubt-corpus",
+ "redoubt-reason",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "redoubt-redteam"
 version = "0.1.0"
 dependencies = [
@@ -2008,6 +2038,7 @@ name = "redoubt-strategist"
 version = "0.1.0"
 dependencies = [
  "redoubt-core",
+ "redoubt-reason",
 ]
 
 [[package]]
