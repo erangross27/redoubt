@@ -9,8 +9,10 @@ use std::path::PathBuf;
 
 use redoubt_brain::Brain;
 use redoubt_core::{now_ms, Alert, Decision, Event, Incident, Policy, Verdict};
+use redoubt_core::StrategicAssessment;
 use redoubt_incident::{Correlator, Ingest};
 use redoubt_ipc::{StatusReport, PROTOCOL_VERSION};
+use redoubt_strategist::Strategist;
 use tracing::warn;
 
 /// How many recent decisions to retain for `redoubtctl decisions`.
@@ -24,6 +26,7 @@ pub struct DaemonState {
     decisions: VecDeque<Decision>,
     alerts: VecDeque<Alert>,
     correlator: Correlator,
+    strategist: Strategist,
     started_ms: u64,
     events_seen: u64,
     denies: u64,
@@ -44,6 +47,7 @@ impl DaemonState {
             decisions: VecDeque::with_capacity(RING_CAPACITY),
             alerts: VecDeque::with_capacity(ALERT_CAPACITY),
             correlator: Correlator::new(),
+            strategist: Strategist::new(),
             started_ms: now_ms(),
             events_seen: 0,
             denies: 0,
@@ -89,6 +93,15 @@ impl DaemonState {
     /// The most recent `limit` incidents, oldest first.
     pub fn recent_incidents(&self, limit: usize) -> Vec<Incident> {
         self.correlator.recent(limit)
+    }
+
+    /// The strategist's on-device assessment of one incident by id, if it exists.
+    pub fn assess_incident(&self, incident_id: u64) -> Option<StrategicAssessment> {
+        self.correlator
+            .recent(usize::MAX)
+            .into_iter()
+            .find(|i| i.id == incident_id)
+            .map(|i| self.strategist.assess(&i))
     }
 
     /// Run one event through the brain, record the decision, and update counters.

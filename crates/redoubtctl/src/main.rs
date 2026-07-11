@@ -9,7 +9,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use redoubt_core::{Alert, Decision, EnforcementMode, Incident, IncidentStatus, Severity, Verdict};
+use redoubt_core::{
+    Alert, Decision, EnforcementMode, Incident, IncidentStatus, Priority, Severity,
+    StrategicAssessment, Verdict,
+};
 use redoubt_ipc::{default_socket_path, Client, Command, Response, StatusReport};
 
 #[derive(Parser)]
@@ -48,6 +51,11 @@ enum Cmd {
         /// How many to show (most recent).
         #[arg(long, default_value_t = 10)]
         limit: usize,
+    },
+    /// Ask the on-device strategist to assess an incident by id.
+    Strategy {
+        /// The incident id (from `redoubtctl incidents`).
+        incident_id: u64,
     },
     /// Inspect or update the active policy.
     Policy {
@@ -102,6 +110,13 @@ async fn main() -> Result<()> {
         Cmd::Incidents { limit } => {
             if let Response::Incidents(i) = send(&mut client, Command::Incidents { limit }).await? {
                 print_incidents(&i);
+            }
+        }
+        Cmd::Strategy { incident_id } => {
+            if let Response::Assessment(a) =
+                send(&mut client, Command::Strategy { incident_id }).await?
+            {
+                print_assessment(&a);
             }
         }
         Cmd::Policy { action } => match action {
@@ -266,6 +281,32 @@ fn print_incidents(incidents: &[Incident]) {
         println!("     {}", i.rationale);
         for action in &i.actions {
             println!("     ✔ {action}");
+        }
+    }
+}
+
+fn print_assessment(a: &StrategicAssessment) {
+    let prio = match a.priority {
+        Priority::P1 => "P1 — act now",
+        Priority::P2 => "P2 — investigate promptly",
+        Priority::P3 => "P3 — review when able",
+        Priority::P4 => "P4 — informational",
+    };
+    println!("Strategist assessment — incident #{}", a.incident_id);
+    println!("  priority       {prio}");
+    println!("  attack pattern {}", a.attack_pattern);
+    println!("  kill chain     {}", a.killchain_stage);
+    println!("  objective      {}", a.objective);
+    println!("  confidence     {:.0}%", a.confidence * 100.0);
+    println!("\n  {}\n", a.narrative);
+    println!("  Recommended actions:");
+    for r in &a.recommended_actions {
+        println!("    → {r}");
+    }
+    if !a.proposed_rules.is_empty() {
+        println!("  Proposed detections:");
+        for r in &a.proposed_rules {
+            println!("    + {r}");
         }
     }
 }

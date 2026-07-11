@@ -181,6 +181,10 @@ async fn dispatch(cmd: Command, state: &Shared) -> Response {
         Command::Incidents { limit } => {
             Response::Incidents(state.lock().await.recent_incidents(limit))
         }
+        Command::Strategy { incident_id } => match state.lock().await.assess_incident(incident_id) {
+            Some(assessment) => Response::Assessment(assessment),
+            None => Response::Error(format!("no incident with id {incident_id}")),
+        },
         Command::Kill { pid } => match redoubt_respond::kill_process(pid) {
             Ok(KillOutcome::Signalled) => {
                 info!(pid, "kill command executed");

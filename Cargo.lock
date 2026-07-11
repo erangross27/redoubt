@@ -1886,6 +1886,7 @@ dependencies = [
  "redoubt-ipc",
  "redoubt-respond",
  "redoubt-sensor-poll",
+ "redoubt-strategist",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1937,6 +1938,13 @@ dependencies = [
  "sysinfo",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "redoubt-strategist"
+version = "0.1.0"
+dependencies = [
+ "redoubt-core",
 ]
 
 [[package]]

@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
-use redoubt_core::{Alert, Decision, Incident, Policy};
+use redoubt_core::{Alert, Decision, Incident, Policy, StrategicAssessment};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -39,6 +39,8 @@ pub enum Command {
     Alerts { limit: usize },
     /// The most recent correlated incidents, newest last.
     Incidents { limit: usize },
+    /// The strategist's on-device assessment of one incident by id.
+    Strategy { incident_id: u64 },
     /// Act on a verdict: terminate a process by pid. This is the command→action path the
     /// cloud console will reuse unchanged.
     Kill { pid: i32 },
@@ -87,6 +89,7 @@ pub enum Response {
     Decisions(Vec<Decision>),
     Alerts(Vec<Alert>),
     Incidents(Vec<Incident>),
+    Assessment(StrategicAssessment),
     Killed { pid: i32 },
     /// Generic success for commands with no payload (e.g. `SetPolicy`).
     Ok,
@@ -206,6 +209,17 @@ mod tests {
                 status: redoubt_core::IncidentStatus::Open,
                 actions: vec![],
             }]),
+            Response::Assessment(StrategicAssessment {
+                incident_id: 1,
+                attack_pattern: "Dropper establishing persistence".into(),
+                killchain_stage: "Execution → Persistence".into(),
+                objective: "Gain a durable foothold".into(),
+                priority: redoubt_core::Priority::P1,
+                confidence: 0.8,
+                narrative: "note".into(),
+                recommended_actions: vec!["kill".into()],
+                proposed_rules: vec!["rule".into()],
+            }),
             Response::Policy(Policy::default()),
         ];
         for v in &variants {
@@ -223,6 +237,7 @@ mod tests {
             Command::Decisions { limit: 5 },
             Command::Alerts { limit: 5 },
             Command::Incidents { limit: 5 },
+            Command::Strategy { incident_id: 1 },
             Command::Kill { pid: 7 },
             Command::SetPolicy(Policy::default()),
         ];

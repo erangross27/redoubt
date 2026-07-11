@@ -95,10 +95,13 @@ backend if linear capacity runs out, and poisoning-hardened online adaptation.
 and train ourselves. No paid cloud LLM API.** It stays free to run, self-owned, and never phones
 out — the same stance as the rest of Redoubt.
 
-- Tier-2 strategist that reasons over escalated incidents, writes the specialist explanation, and
-  proposes rules/features. Preferred: (1) our own small purpose-built model trained on Redoubt's own
-  incident/feature data (extends the baked-in `redoubt-train` philosophy); (2) a small open-source
-  LLM embedded on-device (e.g. `candle` or a compact GGUF model like Qwen2.5-0.5B/1.5B, Phi,
-  TinyLlama) shipped in the install package. Optional and off the hot path.
-- Active deception: honeytokens and decoys so a red team cannot tell which artifact is a trap —
-  turning the defender's uncertainty advantage into the attacker's minefield.
+- ✅ `redoubt-strategist`: an on-device, purpose-built reasoning engine (ours — no cloud LLM) that
+  turns a correlated incident into a specialist assessment — named attack pattern, kill-chain stage,
+  hypothesized objective, P1–P4 priority, narrative, recommended actions, and proposed new
+  detections. Deterministic and explainable; `Strategist::assess` is a stable interface a small
+  *local* model could later slot behind. Exposed via `redoubtctl strategy <id>`. Verified live: an
+  auto-contained `/tmp` dropper is read as "Obfuscated dropped payload", P1, 100% confidence.
+- (next) A small *local* open-source LLM (e.g. `candle` / a compact GGUF model like Qwen2.5-0.5B,
+  Phi, TinyLlama) shipped in the install package to enrich the narrative behind the same interface.
+- (next) Active deception: honeytokens and decoys so a red team cannot tell which artifact is a trap
+  — turning the defender's uncertainty advantage into the attacker's minefield.

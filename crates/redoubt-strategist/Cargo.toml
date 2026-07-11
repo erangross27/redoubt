@@ -1,0 +1,12 @@
+[package]
+name = "redoubt-strategist"
+description = "The on-device Tier-2 strategist — a purpose-built reasoning engine (ours, no cloud LLM) that turns a correlated incident into a specialist assessment: attack pattern, objective, priority, and recommendations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+redoubt-core = { workspace = true }

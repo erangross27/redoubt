@@ -147,6 +147,44 @@ pub enum Verdict {
     Deny,
 }
 
+/// Response priority assigned by the strategist, P1 (act now) … P4 (note).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    /// P1 — act now: an active, high-confidence compromise.
+    P1,
+    /// P2 — investigate promptly.
+    P2,
+    /// P3 — review when able.
+    P3,
+    /// P4 — informational.
+    P4,
+}
+
+/// The Tier-2 strategist's assessment of an incident — the deeper, forward-looking read that goes
+/// beyond the incident's own rationale. Produced **on-device** by a model we own (today a
+/// purpose-built reasoning engine; later, optionally, a small local LLM behind the same shape).
+/// Never a paid cloud API.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StrategicAssessment {
+    pub incident_id: u64,
+    /// A named attack pattern the technique combination matches, e.g. "Dropper establishing persistence".
+    pub attack_pattern: String,
+    /// Where this sits in the kill chain, e.g. "Execution → Persistence".
+    pub killchain_stage: String,
+    /// The hypothesized attacker objective.
+    pub objective: String,
+    pub priority: Priority,
+    /// 0..1 confidence in this reading.
+    pub confidence: f32,
+    /// The specialist write-up — richer than the incident's own one-line rationale.
+    pub narrative: String,
+    /// Concrete response actions the analyst (or an operator) should consider.
+    pub recommended_actions: Vec<String>,
+    /// Forward-looking detection ideas this incident suggests adding.
+    pub proposed_rules: Vec<String>,
+}
+
 /// Where an incident stands in its lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
