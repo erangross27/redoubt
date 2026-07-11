@@ -220,9 +220,22 @@ mod tests {
         Event::new(EventKind::ProcessLaunched(p))
     }
 
+    /// A path inside a directory the default policy for the *running OS* treats as a suspicious
+    /// staging area (`/tmp` on Unix, `%USERPROFILE%\Downloads` on Windows), so the rule fires on
+    /// every platform — a hardcoded `/tmp/...` silently matches nothing on Windows.
+    fn suspicious_exe(name: &str) -> String {
+        let dir = Policy::default()
+            .suspicious_dirs
+            .into_iter()
+            .next()
+            .expect("default policy always lists at least one suspicious dir");
+        let sep = if dir.contains('\\') { '\\' } else { '/' };
+        format!("{dir}{sep}{name}")
+    }
+
     #[test]
     fn tmp_launch_maps_to_t1204() {
-        let e = launch(proc("x", "/tmp/x", None, SignatureStatus::Unknown));
+        let e = launch(proc("x", &suspicious_exe("x"), None, SignatureStatus::Unknown));
         let alerts = evaluate(&e, &Policy::default());
         assert!(alerts.iter().any(|a| a.mitre.as_deref() == Some("T1204")));
     }

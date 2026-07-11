@@ -88,6 +88,19 @@ mod tests {
     use super::*;
     use redoubt_core::{ProcessInfo, SignatureStatus};
 
+    /// A path inside a directory the default policy for the *running OS* treats as a suspicious
+    /// staging area (`/tmp` on Unix, `%USERPROFILE%\Downloads` on Windows), so the detection
+    /// engine flags it on every platform rather than only where `/tmp` happens to be suspicious.
+    fn suspicious_exe(name: &str) -> String {
+        let dir = Policy::default()
+            .suspicious_dirs
+            .into_iter()
+            .next()
+            .expect("default policy always lists at least one suspicious dir");
+        let sep = if dir.contains('\\') { '\\' } else { '/' };
+        format!("{dir}{sep}{name}")
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn enrich_fills_apple_signature_for_platform_binary() {
@@ -109,17 +122,17 @@ mod tests {
         }
     }
 
-    // Uses /tmp, which is a staging dir on macOS and Linux but not Windows.
-    #[cfg(unix)]
+    // An unsigned binary launched from a staging dir must raise a MITRE-tagged alert — on every OS.
     #[test]
-    fn detect_tags_a_tmp_launch() {
+    fn detect_tags_a_staging_dir_launch() {
         let engine = DetectionEngine::new();
+        let exe = suspicious_exe("x");
         let event = Event::new(EventKind::ProcessLaunched(ProcessInfo {
             pid: 1,
             ppid: 0,
             name: "x".into(),
-            exe: Some("/tmp/x".into()),
-            cmd: vec!["/tmp/x".into()],
+            exe: Some(exe.clone()),
+            cmd: vec![exe],
             parent_name: None,
             signature: SignatureStatus::Unsigned,
         }));
