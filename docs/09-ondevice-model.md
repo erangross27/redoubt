@@ -108,7 +108,8 @@ Starting hyperparameters (tune on the Mac): `n_layer≈4, n_head≈4, d_model≈
 Random init → next-token cross-entropy on the corpus. AdamW, cosine LR, a few thousand steps. Runs on
 the Mac (Metal). **Framework: `candle` (Rust, Metal) is the leading candidate** so training stays
 in-repo and Rust-native; Python + MLX/PyTorch is the fallback. Training lives in an **optional** crate
-/ feature so the runtime and CI never pull the framework. Export the trained weights to a compact
+/ feature so the runtime and default local verification never pull the framework. Export the trained
+weights to a compact
 little-endian binary blob (`redoubt-reason/models/reasoner.bin`) + a `reasoner.json` describing shape.
 
 ### Stage 5 — Rust inference + integration  (`redoubt-reason`, runtime)
@@ -149,4 +150,4 @@ little-endian binary blob (`redoubt-reason/models/reasoner.bin`) + a `reasoner.j
 - **Narrative generation** (Phase B): template-from-fields first; model-generated narrative later.
 - **Model size**: start ≈1–5M params; scale only if field accuracy demands it.
 - **Crate layout for training**: optional feature vs. separate non-member crate (keep framework out of
-  runtime/CI either way).
+  the runtime and default local verification either way).

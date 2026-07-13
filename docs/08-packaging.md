@@ -72,16 +72,18 @@ powershell -ExecutionPolicy Bypass -File .\dist\windows\install.ps1   # Windows
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1              # Windows  (-Purge to delete state)
 ```
 
-## How the packages are built (CI)
+## How packages are built locally
 
-Native runners are the only place each target can be built and linked, so the release workflow
-(`.github/workflows/release.yml`) builds on `macos-latest`, `ubuntu-latest`, and `windows-latest`:
+Redoubt intentionally has no hosted CI or automated release workflow. Build and verify each package
+on the matching native operating system:
 
-1. `cargo build --release` for `redoubtd` + `redoubtctl` on each target
+1. Run `./scripts/check-local.sh` (or the equivalent commands on Windows).
+2. Run `cargo build --release` for `redoubtd` + `redoubtctl` on each target
    (`aarch64`/`x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`).
-2. Bundle the binaries + the matching installer + README/LICENSE into a `.tar.gz` (Unix) or `.zip`
+3. Bundle the binaries + the matching installer + README/LICENSE into a `.tar.gz` (Unix) or `.zip`
    (Windows).
-3. On a `v*` tag, attach all packages to a GitHub Release.
+4. Generate checksums and the SBOM locally, then manually attach the verified artifacts to a GitHub
+   Release.
 
 Cut a release:
 
@@ -90,9 +92,8 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-`.github/workflows/ci.yml` additionally builds, tests, and clippy-checks the whole workspace on all
-three OSes for every push and PR — the standing proof that the cross-platform code actually compiles
-and its tests pass on real Windows and Linux, not just macOS.
+The repository hook rejects hosted-CI manifests. Native Windows and Linux behavior must be tested on
+those systems before making cross-platform claims; a local macOS run is not a substitute.
 
 ## Honest platform notes
 

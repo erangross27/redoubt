@@ -14,7 +14,7 @@ membership is required.
 ## Resume objective
 
 Continue taking Redoubt from a vertical-slice prototype to a verifiable endpoint security product.
-First validate this branch on native CI runners and reconcile the documentation with the code. Then
+First validate this branch on native test machines or VMs and reconcile the documentation with the code. Then
 continue the free platform, packaging, and independent-evaluation work. Defer Apple signing,
 notarization, and Endpoint Security entitlement validation until membership is available.
 
@@ -97,19 +97,18 @@ Primary entry points:
   database integrity and a real persistence smoke write, baseline/quarantine health, disk space,
   platform tools, and optional cloud mTLS configuration.
 - Install scripts run doctor as a post-install smoke test.
-- GitHub Actions dependencies are pinned to exact commits.
 - Local validation covers compilation, tests, and strict linting through `scripts/check-local.sh`.
 - The dependency-audit, evaluation, red-team simulation, and native smoke-test definitions were
   initially exercised in GitHub Actions. Automatic GitHub CI was then removed at the user's request;
-  this project is not using cloud CI while it remains an experimental fun project.
-- Release workflow generates SHA-256 checksums, a CycloneDX SBOM, and build-provenance attestations.
+  the standing repository policy prohibits hosted CI.
+- Both CI and release workflow files are removed. Future checks and release preparation remain local.
 - Added `SECURITY.md` and `deny.toml`.
 
 The checkpoint's one GitHub CI run passed macOS, Ubuntu, and evaluation. Windows built and tested but
 failed strict linting on four platform-conditional unused values. The dependency audit reported the
-`rsa` timing advisory and unmaintained `bincode` and `rustls-pemfile` entries. Automatic CI and the
-Release workflow are disabled at GitHub, and the CI workflow file is removed from this branch. These
-findings remain local follow-up work; no cloud rerun is required.
+`rsa` timing advisory and unmaintained `bincode` and `rustls-pemfile` entries. GitHub Actions is
+disabled and both workflow files are removed from this branch. These findings remain local follow-up
+work; no cloud rerun is required.
 
 ### 5. Evaluation and platform parity groundwork
 
@@ -153,8 +152,8 @@ directory.
 Use this order when work resumes:
 
 1. Fix the four Windows-only lint findings locally, prune inactive vulnerable lockfile entries, and
-   replace or explicitly assess the unmaintained PEM parser. Use a local Windows VM only when native
-   behavior needs testing; do not re-enable automatic GitHub CI unless the user explicitly asks.
+   replace or explicitly assess the unmaintained PEM parser. Use a local Windows VM when native
+   behavior needs testing; do not add or enable hosted CI.
 2. Publish a versioned macOS/Linux/Windows capability matrix and make `status`/`doctor` report every
    platform-specific degraded capability consistently.
 3. Reconcile README, architecture, threat-model, command-protocol, roadmap, packaging, and website
@@ -190,8 +189,8 @@ available:
 - The eight-case evaluation fixture is intentionally small and must not support public efficacy
   claims.
 - Windows and Linux additions have compile/unit coverage but still require native runtime evidence.
-- Release workflows, package signatures, and provenance have not yet been exercised by a published
-  release.
+- Local release packaging, package signatures, and provenance have not yet been exercised by a new
+  published release.
 - Native `.pkg`, `.msi`, `.deb`/`.rpm` packaging, a signed updater, and the fleet console are not
   implemented.
 - Existing public and repository documentation contains stale or overbroad claims and must be

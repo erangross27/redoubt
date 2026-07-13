@@ -16,8 +16,8 @@ the binary; never a cloud/pretrained/open-source model. See the design doc for f
 
 1. Read [`09-ondevice-model.md`](09-ondevice-model.md) (design) and this file (state).
 2. Find the first unchecked box below — that's the next task.
-3. `cargo build --workspace && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings`
-   must stay green after every stage (CI enforces it on macOS/Linux/Windows).
+3. `./scripts/check-local.sh` must stay green after every stage. Test natively on macOS, Linux, and
+   Windows before claiming platform parity; there is no hosted CI.
 4. Keep the runtime free of ML-framework deps: training tooling stays in an optional crate/feature.
 
 ## Stage checklist
@@ -51,7 +51,7 @@ the binary; never a cloud/pretrained/open-source model. See the design doc for f
 - [x] Commit
 
 ### Stage 4 — Training (`redoubt-reason-train`, pure Rust, workspace member)  ✅
-- DECISION: **hand-written trainer, not candle** — pure Rust, CI-testable, forward-parity guaranteed,
+- DECISION: **hand-written trainer, not candle** — pure Rust, locally testable, forward-parity guaranteed,
   no ML dep anywhere. Correctness assured via gradient checking. (User may still request candle.)
 - [x] Training-time forward with cached activations; **parity test** vs. `Model::forward`
 - [x] Full backward (CE+softmax, tied head, layernorm, linear, gelu, attention) + Adam

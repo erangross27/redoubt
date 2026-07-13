@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "mongodb-memory": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${HOME}/dev/IntelliCare/mcp-memory-server/index.js"]
+    }
+  }
+}

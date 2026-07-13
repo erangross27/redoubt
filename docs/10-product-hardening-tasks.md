@@ -87,9 +87,9 @@ the expected coverage.
 - [ ] Produce native packages where appropriate (`.pkg`, `.msi`, `.deb`/`.rpm` or AppImage).
 - [ ] Publish SHA-256 checksums for every release artifact.
 - [ ] Generate an SBOM and build-provenance attestation for each release.
-- [ ] Pin third-party GitHub Actions by commit SHA.
-- [ ] Add dependency vulnerability, license, and policy checks to CI (`cargo-audit`/`cargo-deny` or
-      equivalent).
+- [x] Keep hosted CI and GitHub Actions absent; enforce the policy with repository and agent hooks.
+- [ ] Add dependency vulnerability, license, and policy checks to `scripts/check-local.sh`
+      (`cargo-audit`/`cargo-deny` or equivalent).
 - [ ] Design a signed update manifest and a rollback-safe automatic updater.
 - [ ] Add `SECURITY.md` with a vulnerability-reporting process.
 
