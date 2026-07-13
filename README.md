@@ -4,9 +4,8 @@
 
 **An autonomous, on-device endpoint defender — built for a world where the attacker is also an agent.**
 
-**[redoubt website ↗](https://erangross27.github.io/redoubt/)** · **[Download v0.1.0 ↗](https://github.com/erangross27/redoubt/releases/latest)**
+**[Download v0.1.0 ↗](https://github.com/erangross27/redoubt/releases/latest)**
 
-[![CI](https://github.com/erangross27/redoubt/actions/workflows/ci.yml/badge.svg)](https://github.com/erangross27/redoubt/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%2011-informational)
 ![Rust](https://img.shields.io/badge/rust-1.74%2B-orange.svg)
@@ -281,20 +280,20 @@ Planned: `redoubt-sensor-esf` (real-time Endpoint Security — needs the $100 Ap
 | [`05-command-protocol.md`](docs/05-command-protocol.md) | The agent↔controller contract. |
 | [`06-macos-esf-notes.md`](docs/06-macos-esf-notes.md) | Entitlement, signing, SIP dev mode. |
 | [`07-local-install.md`](docs/07-local-install.md) | Run it free on your Mac (monitor vs. enforce). |
-| [`08-packaging.md`](docs/08-packaging.md) | Install on macOS, Linux, or Windows 11; the release/CI build pipeline. |
+| [`08-packaging.md`](docs/08-packaging.md) | Install on macOS, Linux, or Windows 11; local native packaging. |
 | [`09-ondevice-model.md`](docs/09-ondevice-model.md) | The from-scratch Reasoner: design + [build checkpoint](docs/09-ondevice-model-checkpoint.md). |
+| [`12-local-verification-checklist.md`](docs/12-local-verification-checklist.md) | Mandatory local verification and no-hosted-CI policy. |
 
 ## Build & test
 
 ```sh
-cargo build  --workspace
-cargo test   --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+./scripts/install-hooks.sh   # once per clone
+./scripts/check-local.sh
 ```
 
-CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs build + test + clippy on macOS,
-Linux, and Windows for every push — the standing proof the cross-platform code works on all three,
-not just the machine it was written on.
+Redoubt intentionally has no hosted CI or GitHub Actions workflows. `check-local.sh` rejects hosted-CI
+configuration, then runs build checks, tests, and strict clippy locally. Platform claims still require
+explicit native testing on that operating system.
 
 ## Changelog
 
@@ -306,9 +305,8 @@ Dates are development milestones; formal `v*` release tags will follow (see
 - **On-device Reasoner** — a from-scratch 107 K-param transformer, trained on-device on a
   self-distilled corpus, baked into the binary, running on every incident with a hand-written Rust
   forward pass and a gradient-checked trainer *(2026-07-11)*.
-- **Cross-platform packaging & CI** — per-user installers for macOS / Linux / Windows 11, plus a
-  release pipeline building self-contained packages and CI proving build + test + clippy on all three
-  OSes *(2026-07-11)*.
+- **Cross-platform packaging & local verification** — per-user installers for macOS / Linux /
+  Windows 11, with local build + test + clippy checks and native platform validation *(2026-07-11)*.
 - **Proactive hunts** — dormant-persistence sweep (T1543/T1547) and coarse C2/exfil beacon detection
   (T1071).
 - **Active deception** — credential honeytokens, incl. bait planted among real `~/.aws`/`~/.ssh`
