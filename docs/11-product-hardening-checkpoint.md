@@ -98,14 +98,18 @@ Primary entry points:
   platform tools, and optional cloud mTLS configuration.
 - Install scripts run doctor as a post-install smoke test.
 - GitHub Actions dependencies are pinned to exact commits.
-- CI includes `cargo-audit`, `cargo-deny`, evaluation, red-team simulation, and Unix/Windows daemon and
-  controller smoke jobs.
+- Local validation covers compilation, tests, and strict linting through `scripts/check-local.sh`.
+- The dependency-audit, evaluation, red-team simulation, and native smoke-test definitions were
+  initially exercised in GitHub Actions. Automatic GitHub CI was then removed at the user's request;
+  this project is not using cloud CI while it remains an experimental fun project.
 - Release workflow generates SHA-256 checksums, a CycloneDX SBOM, and build-provenance attestations.
 - Added `SECURITY.md` and `deny.toml`.
 
-The GitHub workflows have not yet completed against this checkpoint. Treat their first native run as
-the next validation gate, particularly for Windows ACL and PowerShell behavior, dependency policy,
-and release/SBOM commands.
+The checkpoint's one GitHub CI run passed macOS, Ubuntu, and evaluation. Windows built and tested but
+failed strict linting on four platform-conditional unused values. The dependency audit reported the
+`rsa` timing advisory and unmaintained `bincode` and `rustls-pemfile` entries. Automatic CI and the
+Release workflow are disabled at GitHub, and the CI workflow file is removed from this branch. These
+findings remain local follow-up work; no cloud rerun is required.
 
 ### 5. Evaluation and platform parity groundwork
 
@@ -148,9 +152,9 @@ directory.
 
 Use this order when work resumes:
 
-1. Inspect the pull-request/native CI results and fix every real failure. Specifically confirm
-   Windows pipe/database ACLs, PowerShell parsing, Linux provenance, `cargo-deny`, SBOM generation,
-   and install-time doctor behavior.
+1. Fix the four Windows-only lint findings locally, prune inactive vulnerable lockfile entries, and
+   replace or explicitly assess the unmaintained PEM parser. Use a local Windows VM only when native
+   behavior needs testing; do not re-enable automatic GitHub CI unless the user explicitly asks.
 2. Publish a versioned macOS/Linux/Windows capability matrix and make `status`/`doctor` report every
    platform-specific degraded capability consistently.
 3. Reconcile README, architecture, threat-model, command-protocol, roadmap, packaging, and website
@@ -199,10 +203,7 @@ available:
 git fetch origin
 git switch agent/product-hardening-checkpoint
 git pull --ff-only
-cargo check --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-gh pr checks --watch
+./scripts/check-local.sh
 ```
 
 If the branch has already been merged, switch to the repository's default branch and start from the
