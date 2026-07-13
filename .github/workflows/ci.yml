@@ -20,15 +20,15 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable, pinned 2026-07-13
         with:
           components: clippy
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
 
       - name: Build
         run: cargo build --workspace --all-targets
@@ -38,3 +38,89 @@ jobs:
 
       - name: Clippy (warnings are errors)
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Daemon/controller/doctor smoke test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export HOME="$RUNNER_TEMP/redoubt-home"
+          mkdir -p "$HOME"
+          target/debug/redoubtd >"$RUNNER_TEMP/redoubtd.log" 2>&1 &
+          daemon_pid=$!
+          trap 'kill -TERM "$daemon_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            [ -S "$HOME/.redoubt/redoubtd.sock" ] && break
+            sleep 0.2
+          done
+          target/debug/redoubtctl doctor --json
+          kill -TERM "$daemon_pid"
+          wait "$daemon_pid"
+          trap - EXIT
+
+      - name: Daemon/controller/doctor smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP "redoubt-home"
+          New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
+          $daemon = Start-Process -FilePath "target/debug/redoubtd.exe" -PassThru -NoNewWindow
+          try {
+            $ready = $false
+            foreach ($attempt in 1..30) {
+              & "target/debug/redoubtctl.exe" status *> $null
+              if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+              Start-Sleep -Milliseconds 200
+            }
+            if (-not $ready) { throw "redoubtd named pipe did not become ready" }
+            & "target/debug/redoubtctl.exe" doctor --json
+            if ($LASTEXITCODE -ne 0) { throw "doctor failed" }
+          } finally {
+            Stop-Process -Id $daemon.Id -Force -ErrorAction SilentlyContinue
+          }
+
+  supply-chain:
+    name: dependency and license policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable, pinned 2026-07-13
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+
+      - name: Install security policy tools
+        run: cargo install cargo-audit cargo-deny --locked
+
+      - name: Vulnerability audit
+        run: cargo audit --deny warnings
+
+      - name: Dependency, source, and license policy
+        run: cargo deny check
+
+  evaluation:
+    name: reproducible evaluation artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable, pinned 2026-07-13
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+
+      - name: Run labeled smoke evaluation
+        run: cargo run --release -p redoubt-eval -- --input evaluation/fixtures/smoke.jsonl --output evaluation-smoke.json
+
+      - name: Run internal agent-vs-agent simulation
+        run: cargo run --release -p redoubt-redteam -- redteam-simulation.json
+
+      - name: Upload raw evaluation reports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: redoubt-evaluation
+          path: |
+            evaluation-smoke.json
+            redteam-simulation.json

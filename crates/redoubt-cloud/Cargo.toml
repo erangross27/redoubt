@@ -16,13 +16,15 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 # TLS transport deps. rustls uses the pure-Rust `ring` provider (not the default aws-lc-rs, which
 # needs a C toolchain), keeping the optional TLS build lean and dependency-light.
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
 webpki-roots = { version = "0.26", optional = true }
+rustls-pemfile = { version = "2", optional = true }
 
 [features]
-default = []
+default = ["tls"]
 # Outbound TLS transport via rustls. The connector is transport-generic; this adds a TLS entrypoint.
-tls = ["dep:tokio-rustls", "dep:rustls", "dep:webpki-roots"]
+tls = ["dep:tokio-rustls", "dep:rustls", "dep:webpki-roots", "dep:rustls-pemfile"]

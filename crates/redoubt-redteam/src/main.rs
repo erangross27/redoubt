@@ -345,6 +345,7 @@ fn proc_event(ts: u64, pid: i32, name: &str, exe: &str, sig: SignatureStatus) ->
         cmd: vec![exe.into()],
         parent_name: None,
         signature: sig,
+        signer: None,
     }));
     e.ts_ms = ts;
     e

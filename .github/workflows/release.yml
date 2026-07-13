@@ -30,15 +30,15 @@ jobs:
           - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu,  name: linux-x64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc,    name: windows-x64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable, pinned 2026-07-13
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
 
       - name: Build release binaries
         run: cargo build --release --target ${{ matrix.target }} -p redoubt-daemon -p redoubtctl
@@ -76,7 +76,7 @@ jobs:
           Compress-Archive -Path "$out/*" -DestinationPath "$pkg.zip" -Force
 
       - name: Upload package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: redoubt-${{ matrix.name }}
           path: |
@@ -88,14 +88,45 @@ jobs:
     needs: package
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
       - name: Download all packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable, pinned 2026-07-13
+
+      - name: Generate CycloneDX SBOM
+        shell: bash
+        run: |
+          cargo install cargo-cyclonedx --version 0.5.9 --locked
+          cargo cyclonedx --format json
+          mkdir -p artifacts/sbom
+          find . -name '*.cdx.json' -not -path './artifacts/*' -exec cp {} artifacts/sbom/ \;
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          find artifacts -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > artifacts/SHA256SUMS
+
+      - name: Attest package and SBOM provenance
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        with:
+          subject-path: |
+            artifacts/**/*.tar.gz
+            artifacts/**/*.zip
+            artifacts/sbom/*.cdx.json
+            artifacts/SHA256SUMS
+
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.0
         with:
           files: artifacts/**/*
           generate_release_notes: true

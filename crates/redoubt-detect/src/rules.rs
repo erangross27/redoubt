@@ -213,6 +213,7 @@ mod tests {
             cmd: vec![exe.into()],
             parent_name: parent.map(|s| s.into()),
             signature: sig,
+            signer: None,
         }
     }
 

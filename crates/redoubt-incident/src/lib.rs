@@ -53,6 +53,28 @@ impl Correlator {
         Correlator::default()
     }
 
+    /// Rehydrate incidents after a daemon restart without losing open investigations or id order.
+    pub fn restore(incidents: Vec<Incident>) -> Self {
+        let mut correlator = Correlator::default();
+        for incident in incidents {
+            correlator.next_id = correlator.next_id.max(incident.id.saturating_add(1));
+            if incident.status == IncidentStatus::Open {
+                let technique_set = incident.techniques.iter().cloned().collect();
+                correlator.open.insert(
+                    incident.subject.clone(),
+                    Tracked {
+                        peak_decision_score: incident.score,
+                        technique_set,
+                        incident,
+                    },
+                );
+            } else {
+                correlator.finished.push(incident);
+            }
+        }
+        correlator
+    }
+
     /// The subject an event concerns: the executable for a process, else the file path.
     fn subject_of(event: &Event) -> Option<String> {
         match &event.kind {
@@ -144,11 +166,13 @@ impl Correlator {
     }
 
     /// Mark an incident contained and record the actions taken (called after a playbook runs).
-    pub fn mark_contained(&mut self, subject: &str, actions: Vec<String>) {
+    pub fn mark_contained(&mut self, subject: &str, actions: Vec<String>) -> Option<Incident> {
         if let Some(t) = self.open.get_mut(subject) {
             t.incident.status = IncidentStatus::Contained;
             t.incident.actions.extend(actions);
+            return Some(t.incident.clone());
         }
+        None
     }
 
     /// All incidents (open + finished), most recent last, capped at `limit`.
@@ -167,6 +191,80 @@ impl Correlator {
     /// Number of incidents currently tracked (open + finished).
     pub fn count(&self) -> usize {
         self.open.len() + self.finished.len()
+    }
+
+    pub fn incident(&self, id: u64) -> Option<Incident> {
+        self.open
+            .values()
+            .map(|tracked| &tracked.incident)
+            .chain(self.finished.iter())
+            .find(|incident| incident.id == id)
+            .cloned()
+    }
+
+    /// Apply an operator lifecycle transition and preserve the reason in the action history.
+    pub fn set_status(
+        &mut self,
+        id: u64,
+        status: IncidentStatus,
+        reason: &str,
+    ) -> Option<Incident> {
+        let open_key = self
+            .open
+            .iter()
+            .find_map(|(subject, tracked)| (tracked.incident.id == id).then(|| subject.clone()));
+        if let Some(subject) = open_key {
+            let mut tracked = self.open.remove(&subject)?;
+            tracked.incident.status = status;
+            tracked
+                .incident
+                .actions
+                .push(format!("operator set status to {:?}: {reason}", status).to_lowercase());
+            let incident = tracked.incident.clone();
+            if status == IncidentStatus::Open {
+                self.open.insert(subject, tracked);
+            } else {
+                self.finished.push(tracked.incident);
+            }
+            return Some(incident);
+        }
+
+        let position = self.finished.iter().position(|incident| incident.id == id)?;
+        let mut incident = self.finished.remove(position);
+        incident.status = status;
+        incident
+            .actions
+            .push(format!("operator set status to {:?}: {reason}", status).to_lowercase());
+        let result = incident.clone();
+        if status == IncidentStatus::Open {
+            let technique_set = incident.techniques.iter().cloned().collect();
+            self.open.insert(
+                incident.subject.clone(),
+                Tracked {
+                    peak_decision_score: incident.score,
+                    technique_set,
+                    incident,
+                },
+            );
+        } else {
+            self.finished.push(incident);
+        }
+        Some(result)
+    }
+
+    /// Attach response details to an incident regardless of its lifecycle bucket.
+    pub fn add_actions(&mut self, id: u64, actions: Vec<String>) -> Option<Incident> {
+        if let Some(tracked) = self
+            .open
+            .values_mut()
+            .find(|tracked| tracked.incident.id == id)
+        {
+            tracked.incident.actions.extend(actions);
+            return Some(tracked.incident.clone());
+        }
+        let incident = self.finished.iter_mut().find(|incident| incident.id == id)?;
+        incident.actions.extend(actions);
+        Some(incident.clone())
     }
 }
 
@@ -280,6 +378,7 @@ mod tests {
             cmd: vec![exe.into()],
             parent_name: None,
             signature: SignatureStatus::Unsigned,
+            signer: None,
         }));
         e.ts_ms = ts;
         e

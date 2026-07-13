@@ -81,6 +81,8 @@ systemctl --user daemon-reload
 systemctl --user enable --now redoubtd.service
 
 sleep 1
+echo "==> Running post-install health check"
+"$BIN_DIR/redoubtctl" doctor
 echo
 echo "==> Redoubt installed and running."
 echo "    Status:   $BIN_DIR/redoubtctl status"

@@ -10,6 +10,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+/// Schema version for serialized policies. Bump this only when a policy migration is required.
+pub const POLICY_SCHEMA_VERSION: u32 = 1;
+
+fn default_policy_schema_version() -> u32 {
+    POLICY_SCHEMA_VERSION
+}
+
 /// Milliseconds since the Unix epoch. Used as a lightweight timestamp everywhere so we
 /// avoid a heavy datetime dependency in the hot path.
 pub fn now_ms() -> u64 {
@@ -107,6 +114,9 @@ pub struct ProcessInfo {
     /// Real code-signature status, filled by Phase-2 enrichment before the brain sees the event.
     #[serde(default)]
     pub signature: SignatureStatus,
+    /// Stable signer identity when the platform exposes one (TeamIdentifier/Authority on macOS).
+    #[serde(default)]
+    pub signer: Option<String>,
 }
 
 /// What kind of thing happened on the host.
@@ -211,6 +221,8 @@ pub enum IncidentStatus {
     Open,
     /// A response playbook ran (killed / quarantined).
     Contained,
+    /// Seen and owned by an operator, but not judged benign.
+    Acknowledged,
     /// Judged benign / acknowledged; no action.
     Dismissed,
 }
@@ -241,6 +253,138 @@ pub struct Incident {
     pub status: IncidentStatus,
     /// Response actions taken, e.g. "killed pid 42", "quarantined /tmp/x".
     pub actions: Vec<String>,
+}
+
+/// Immutable record of a privileged or security-relevant controller operation.
+///
+/// Transport-specific enums are deliberately flattened to strings so this evidence remains
+/// readable across protocol upgrades and can be persisted/exported without coupling core to IPC.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditRecord {
+    pub ts_ms: u64,
+    pub request_id: String,
+    pub actor: String,
+    pub role: String,
+    pub origin: String,
+    pub action: String,
+    pub success: bool,
+    pub result: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowRuleKind {
+    Sha256,
+    Signer,
+    ExactPath,
+    ParentChild,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AllowRule {
+    pub id: String,
+    pub kind: AllowRuleKind,
+    /// Hash, signer id, exact executable path, or child path/name depending on `kind`.
+    pub value: String,
+    /// Required parent process name for `ParentChild`; absent for other rule kinds.
+    pub parent: Option<String>,
+    pub reason: String,
+    pub actor: String,
+    pub created_ms: u64,
+    pub expires_ms: Option<u64>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackVerdict {
+    Benign,
+    Malicious,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedbackRecord {
+    pub id: String,
+    pub incident_id: u64,
+    pub verdict: FeedbackVerdict,
+    pub reason: String,
+    pub actor: String,
+    pub created_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuarantineState {
+    Quarantined,
+    Restored,
+    Deleted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuarantineRecord {
+    pub id: String,
+    pub original_path: String,
+    pub quarantine_path: String,
+    pub sha256: String,
+    pub signature: SignatureStatus,
+    pub signer: Option<String>,
+    pub quarantined_ms: u64,
+    pub updated_ms: u64,
+    pub incident_id: Option<u64>,
+    pub decision_ts_ms: Option<u64>,
+    pub original_mode: Option<u32>,
+    pub state: QuarantineState,
+    pub action_result: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineReport {
+    pub total_launches: u64,
+    pub unique_paths: usize,
+    pub confidence: f32,
+    pub frozen: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyPreviewReport {
+    pub evaluated_events: usize,
+    pub current_denies: usize,
+    pub proposed_denies: usize,
+    pub newly_denied: usize,
+    pub newly_allowed: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoctorLevel {
+    Pass,
+    Warning,
+    Fail,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoctorCheck {
+    pub id: String,
+    pub level: DoctorLevel,
+    pub summary: String,
+    pub detail: String,
+    pub remediation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoctorReport {
+    pub generated_ms: u64,
+    pub platform: String,
+    pub checks: Vec<DoctorCheck>,
+}
+
+impl DoctorReport {
+    pub fn healthy(&self) -> bool {
+        !self
+            .checks
+            .iter()
+            .any(|check| check.level == DoctorLevel::Fail)
+    }
 }
 
 /// How the brain is allowed to act on its own verdicts.
@@ -308,6 +452,9 @@ fn default_protected_names() -> Vec<String> {
 /// (or a hand-authored one omitting them) still loads and lands in the safe `Monitor` mode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Policy {
+    /// Version of the serialized policy shape. Older unversioned policies deserialize as v1.
+    #[serde(default = "default_policy_schema_version")]
+    pub schema_version: u32,
     /// Executables launched from these directories are treated as suspicious.
     pub suspicious_dirs: Vec<String>,
     /// Directories whose file changes we watch (persistence locations, etc.).
@@ -323,6 +470,16 @@ pub struct Policy {
     /// Process names that must never be auto-killed.
     #[serde(default = "default_protected_names")]
     pub protected_names: Vec<String>,
+}
+
+/// One durable policy activation, used for inspection and rollback.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyVersion {
+    pub version: i64,
+    pub activated_ms: u64,
+    pub actor: String,
+    pub active: bool,
+    pub policy: Policy,
 }
 
 impl Default for Policy {
@@ -370,6 +527,7 @@ impl Default for Policy {
             (vec!["/tmp".into()], Vec::new());
 
         Policy {
+            schema_version: POLICY_SCHEMA_VERSION,
             suspicious_dirs,
             watch_dirs,
             enabled_rules: Vec::new(),
@@ -381,6 +539,35 @@ impl Default for Policy {
 }
 
 impl Policy {
+    /// Validate operator-provided policy before it can replace the active safe policy.
+    ///
+    /// This intentionally lives in the transport-agnostic core so local, cloud, import, and future
+    /// policy-preview paths all enforce the same rules.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != POLICY_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported policy schema version {} (expected {})",
+                self.schema_version, POLICY_SCHEMA_VERSION
+            ));
+        }
+        if !self.auto_response_min_score.is_finite()
+            || !(0.0..=1.0).contains(&self.auto_response_min_score)
+        {
+            return Err("auto_response_min_score must be a finite value from 0.0 through 1.0".into());
+        }
+        validate_paths("suspicious_dirs", &self.suspicious_dirs)?;
+        validate_paths("watch_dirs", &self.watch_dirs)?;
+        validate_nonempty_unique("enabled_rules", &self.enabled_rules)?;
+        validate_nonempty_unique("protected_names", &self.protected_names)?;
+
+        if !self.protected_names.iter().any(|name| {
+            name.eq_ignore_ascii_case("redoubtd") || name.eq_ignore_ascii_case("redoubtd.exe")
+        }) {
+            return Err("protected_names must include redoubtd or redoubtd.exe".into());
+        }
+        Ok(())
+    }
+
     /// Whether a rule is active under this policy.
     pub fn rule_enabled(&self, rule_id: &str) -> bool {
         self.enabled_rules.is_empty() || self.enabled_rules.iter().any(|r| r == rule_id)
@@ -388,7 +575,70 @@ impl Policy {
 
     /// Whether a process name is on the never-auto-kill protected list.
     pub fn is_protected(&self, name: &str) -> bool {
-        self.protected_names.iter().any(|n| n == name)
+        self.protected_names
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name))
+    }
+}
+
+fn validate_paths(field: &str, paths: &[String]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for path in paths {
+        if path.trim().is_empty() {
+            return Err(format!("{field} cannot contain an empty path"));
+        }
+        if !std::path::Path::new(path).is_absolute() {
+            return Err(format!("{field} path must be absolute: {path}"));
+        }
+        if !seen.insert(path) {
+            return Err(format!("{field} contains a duplicate path: {path}"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_nonempty_unique(field: &str, values: &[String]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(format!("{field} cannot contain an empty value"));
+        }
+        if !seen.insert(value) {
+            return Err(format!("{field} contains a duplicate value: {value}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn default_policy_is_valid() {
+        Policy::default().validate().unwrap();
+    }
+
+    #[test]
+    fn rejects_unsafe_or_incompatible_policy() {
+        let policy = Policy {
+            auto_response_min_score: f32::NAN,
+            ..Policy::default()
+        };
+        assert!(policy.validate().is_err());
+
+        let policy = Policy {
+            schema_version: POLICY_SCHEMA_VERSION + 1,
+            ..Policy::default()
+        };
+        assert!(policy.validate().is_err());
+
+        let policy = Policy {
+            protected_names: Vec::new(),
+            ..Policy::default()
+        };
+        assert!(policy.validate().is_err());
     }
 }
 

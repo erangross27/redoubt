@@ -87,6 +87,18 @@ impl HostBaseline {
         self.paths.get(path).map(|s| s.suppressed).unwrap_or(0)
     }
 
+    /// Treat an operator-confirmed benign path as familiar without creating a global allow rule.
+    pub fn mark_trusted(&mut self, path: &str) {
+        let stat = self.paths.entry(path.to_string()).or_default();
+        stat.weight = stat.weight.max(100.0);
+        stat.last_learned_ms = now_ms().max(1);
+    }
+
+    /// Forget an operator-confirmed malicious path so it remains maximally rare in future scoring.
+    pub fn forget_path(&mut self, path: &str) {
+        self.paths.remove(path);
+    }
+
     /// Fold a launch into the baseline with a trust `weight` in `[0, 1]`, at time `now_ms`.
     ///
     /// Returns `true` if it was learned, `false` if the per-path cooldown suppressed it. Trust
@@ -117,19 +129,87 @@ impl HostBaseline {
 
     /// Load a persisted baseline, or a fresh one if the file is missing/unreadable.
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        Self::load_checked(path).unwrap_or_default()
     }
 
-    /// Persist the baseline so learning survives restarts.
+    /// Load a baseline while distinguishing first run from corruption. Daemon startup uses this
+    /// fail-closed form so a damaged file cannot silently erase learned operator state.
+    pub fn load_checked(path: &Path) -> std::io::Result<Self> {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(std::io::Error::other(format!(
+                    "baseline path is not a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error),
+        }
+        let bytes = std::fs::read(path)?;
+        serde_json::from_slice(&bytes).map_err(std::io::Error::other)
+    }
+
+    /// Persist the baseline atomically and owner-only so a crash cannot leave partial JSON.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        use std::io::Write;
+
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        if let Ok(metadata) = std::fs::symlink_metadata(path) {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(std::io::Error::other(format!(
+                    "refusing to replace non-regular baseline path: {}",
+                    path.display()
+                )));
+            }
         }
         let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, bytes)
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("baseline.json");
+        let temporary = path.with_file_name(format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            now_ms()
+        ));
+        let result = (|| {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temporary)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            std::fs::rename(&temporary, path)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+            }
+            if let Some(dir) = path.parent() {
+                if let Ok(directory) = std::fs::File::open(dir) {
+                    let _ = directory.sync_all();
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
     }
 }
 
@@ -212,11 +292,13 @@ impl ThreatMonitor {
 /// heuristic anomaly signal (`source` becomes [`DecisionSource::Model`]); without one, the brain
 /// falls back to the rules-plus-heuristic engine. Either way the rule signals remain an
 /// explainable floor and the adaptive features stay in play.
+#[derive(Clone)]
 pub struct Brain {
     policy: Policy,
     baseline: HostBaseline,
     model: Option<LinearModel>,
     threat: ThreatMonitor,
+    baseline_frozen: bool,
 }
 
 impl Brain {
@@ -227,6 +309,7 @@ impl Brain {
             baseline,
             model: None,
             threat: ThreatMonitor::default(),
+            baseline_frozen: false,
         }
     }
 
@@ -254,6 +337,27 @@ impl Brain {
     /// Read-only access to what the brain has learned (for `redoubtctl status`, persistence).
     pub fn baseline(&self) -> &HostBaseline {
         &self.baseline
+    }
+
+    pub fn baseline_frozen(&self) -> bool {
+        self.baseline_frozen
+    }
+
+    pub fn set_baseline_frozen(&mut self, frozen: bool) {
+        self.baseline_frozen = frozen;
+    }
+
+    pub fn reset_baseline(&mut self) {
+        self.baseline = HostBaseline::default();
+        self.threat = ThreatMonitor::default();
+    }
+
+    pub fn mark_path_benign(&mut self, path: &str) {
+        self.baseline.mark_trusted(path);
+    }
+
+    pub fn mark_path_malicious(&mut self, path: &str) {
+        self.baseline.forget_path(path);
     }
 
     /// The active policy (for a `GetPolicy` command from the control plane).
@@ -313,7 +417,9 @@ impl Brain {
         };
         // Learn *after* deciding, weighted by how benign the final score was — so the brain never
         // teaches itself that something it just flagged is normal.
-        self.learn(event, decision.score);
+        if !self.baseline_frozen {
+            self.learn(event, decision.score);
+        }
         decision
     }
 
@@ -475,6 +581,7 @@ mod tests {
             cmd: vec![exe.into()],
             parent_name: parent.map(|s| s.into()),
             signature: redoubt_core::SignatureStatus::Unknown,
+            signer: None,
         }))
     }
 
@@ -510,6 +617,7 @@ mod tests {
             cmd: vec![],
             parent_name: None,
             signature: redoubt_core::SignatureStatus::Unsigned,
+            signer: None,
         }));
         e.ts_ms = ts_ms;
         e
@@ -568,11 +676,31 @@ mod tests {
     fn baseline_round_trips_through_disk() {
         let mut base = HostBaseline::default();
         assert!(base.observe_launch("/bin/ls", 9, 1.0, 1_000));
-        let f = tempfile::NamedTempFile::new().unwrap();
-        base.save(f.path()).unwrap();
-        let loaded = HostBaseline::load(f.path());
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("baseline.json");
+        base.save(&path).unwrap();
+        let loaded = HostBaseline::load_checked(&path).unwrap();
         assert_eq!(loaded.total_launches, 1);
         assert!(loaded.path_rarity("/bin/ls") < 1.0);
+    }
+
+    #[test]
+    fn corrupt_baseline_is_reported_instead_of_silently_reset() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("baseline.json");
+        std::fs::write(&path, b"partial json").unwrap();
+        assert!(HostBaseline::load_checked(&path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persisted_baseline_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("baseline.json");
+        HostBaseline::default().save(&path).unwrap();
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
     }
 
     #[test]
