@@ -12,3 +12,4 @@ repository.workspace = true
 redoubt-core = { workspace = true }
 tracing = { workspace = true }
 plist = "1"
+sysinfo = { workspace = true }

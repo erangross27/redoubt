@@ -12,8 +12,9 @@
 //! * Provenance is a **path heuristic**, not a signature check — we flag *where* the target lives,
 //!   not a broken signature (that clean discriminator is Phase-1 ESF + `codesign`).
 //! * System daemon directories may be unreadable without privilege; those are skipped, not failed.
-//! * Only macOS surfaces are swept today; Linux (systemd user units, autostart, cron) and Windows
-//!   (Run keys, Startup, scheduled tasks) slot in behind [`PersistenceSweep::for_this_host`].
+//! * macOS launchd, Linux systemd/autostart/cron/shell-init, and Windows startup/task/service
+//!   surfaces are covered, but parsing remains a high-signal command-path hunt rather than a full
+//!   configuration-management inventory.
 
 use std::path::{Path, PathBuf};
 
@@ -53,6 +54,8 @@ pub struct PersistenceSweep {
     /// Program-path prefixes treated as suspicious (the constant set plus host-derived ones like
     /// `~/Downloads`).
     suspicious: Vec<String>,
+    /// Whether to include platform-native surfaces in addition to explicit test/macOS directories.
+    native: bool,
 }
 
 impl PersistenceSweep {
@@ -60,15 +63,16 @@ impl PersistenceSweep {
     pub fn for_this_host() -> Self {
         #[cfg(target_os = "macos")]
         {
-            Self::macos(std::env::var("HOME").ok().as_deref())
+            let mut sweep = Self::macos(std::env::var("HOME").ok().as_deref());
+            sweep.native = true;
+            sweep
         }
         #[cfg(not(target_os = "macos"))]
         {
-            // Linux/Windows surfaces are added in the cross-platform milestone; until then the sweep
-            // is a no-op on those hosts rather than reporting nonexistent macOS paths.
             Self {
                 dirs: Vec::new(),
                 suspicious: SUSPICIOUS_PREFIXES.iter().map(|s| s.to_string()).collect(),
+                native: true,
             }
         }
     }
@@ -85,17 +89,31 @@ impl PersistenceSweep {
             dirs.push((PathBuf::from(home).join("Library/LaunchAgents"), false));
             suspicious.push(format!("{home}/Downloads/"));
         }
-        Self { dirs, suspicious }
+        Self {
+            dirs,
+            suspicious,
+            native: false,
+        }
     }
 
     /// Construct a sweep over an explicit directory set (for tests and the proving ground).
     pub fn over(dirs: Vec<(PathBuf, bool)>, suspicious: Vec<String>) -> Self {
-        Self { dirs, suspicious }
+        Self {
+            dirs,
+            suspicious,
+            native: false,
+        }
     }
 
     /// Sweep every configured surface and return an alert per suspicious foothold found.
     pub fn scan(&self, now_ms: u64) -> Vec<Alert> {
         let mut alerts = Vec::new();
+        if self.native {
+            #[cfg(target_os = "linux")]
+            alerts.extend(scan_linux_persistence(now_ms));
+            #[cfg(target_os = "windows")]
+            alerts.extend(scan_windows_persistence(now_ms));
+        }
         for (dir, is_daemon) in &self.dirs {
             let entries = match std::fs::read_dir(dir) {
                 Ok(e) => e,
@@ -120,6 +138,120 @@ impl PersistenceSweep {
         }
         alerts
     }
+}
+
+#[cfg(target_os = "linux")]
+fn scan_linux_persistence(now_ms: u64) -> Vec<Alert> {
+    let home = redoubt_core::home_dir();
+    let directories = [
+        home.join(".config/autostart"),
+        home.join(".config/systemd/user"),
+        PathBuf::from("/etc/systemd/system"),
+        PathBuf::from("/etc/cron.d"),
+        PathBuf::from("/var/spool/cron/crontabs"),
+    ];
+    let mut artifacts = Vec::new();
+    for directory in directories {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.path().is_file() {
+                artifacts.push(entry.path());
+            }
+        }
+    }
+    artifacts.extend([
+        home.join(".bashrc"),
+        home.join(".bash_profile"),
+        home.join(".profile"),
+        home.join(".zshrc"),
+    ]);
+
+    artifacts
+        .into_iter()
+        .filter_map(|path| {
+            let metadata = std::fs::metadata(&path).ok()?;
+            if metadata.len() > 1024 * 1024 {
+                return None;
+            }
+            let content = std::fs::read_to_string(&path).ok()?;
+            assess_native_persistence(
+                "linux",
+                &path.display().to_string(),
+                &content,
+                now_ms,
+            )
+        })
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn scan_windows_persistence(now_ms: u64) -> Vec<Alert> {
+    use std::process::Command;
+
+    let script = "$rows=@(); \
+        Get-CimInstance Win32_StartupCommand -ErrorAction SilentlyContinue | ForEach-Object { $rows += \"startup`t$($_.Name)`t$($_.Command)\" }; \
+        Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object { $name=$_.TaskName; $_.Actions | ForEach-Object { $rows += \"task`t$name`t$($_.Execute) $($_.Arguments)\" } }; \
+        Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | ForEach-Object { $rows += \"service`t$($_.Name)`t$($_.PathName)\" }; \
+        $rows";
+    let output = match Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+    {
+        Ok(output) if output.status.success() => output,
+        _ => return Vec::new(),
+    };
+    parse_native_persistence_rows(&String::from_utf8_lossy(&output.stdout), now_ms)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_native_persistence_rows(text: &str, now_ms: u64) -> Vec<Alert> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.trim().splitn(3, '\t');
+            let kind = fields.next()?;
+            let name = fields.next()?;
+            let command = fields.next()?;
+            assess_native_persistence(kind, name, command, now_ms)
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn assess_native_persistence(
+    kind: &str,
+    name: &str,
+    command: &str,
+    now_ms: u64,
+) -> Option<Alert> {
+    let normalized = command.replace('\\', "/").to_ascii_lowercase();
+    let suspicious = [
+        "/tmp/",
+        "/private/tmp/",
+        "/var/tmp/",
+        "/dev/shm/",
+        "/appdata/local/temp/",
+        "/users/public/downloads/",
+    ];
+    let matched = suspicious.iter().find(|prefix| normalized.contains(**prefix))?;
+    let mitre = match kind {
+        "task" | "cron" => "T1053",
+        "service" | "linux" => "T1543",
+        _ => "T1547",
+    };
+    Some(Alert {
+        ts_ms: now_ms,
+        rule_id: "dormant_persistence_staging_dir".into(),
+        title: "Persistence foothold runs from a staging directory".into(),
+        severity: Severity::High,
+        mitre: Some(mitre.into()),
+        detail: format!(
+            "{kind} persistence item '{name}' references a writable staging path ({matched}): {}",
+            command.trim()
+        ),
+        pid: None,
+    })
 }
 
 /// Parse a launchd plist (XML or binary) into the fields we care about. Returns `None` if the file
@@ -309,5 +441,38 @@ mod tests {
         assert_eq!(alerts[0].severity, Severity::Critical);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn flags_linux_and_windows_style_native_persistence_commands() {
+        assert!(assess_native_persistence(
+            "linux",
+            "evil.service",
+            "ExecStart=/dev/shm/.cache/payload",
+            1,
+        )
+        .is_some());
+        assert!(assess_native_persistence(
+            "task",
+            "Updater",
+            r#"C:\Users\Public\Downloads\payload.exe"#,
+            1,
+        )
+        .is_some());
+        assert!(assess_native_persistence(
+            "service",
+            "Legitimate",
+            r#"C:\Program Files\Vendor\agent.exe"#,
+            1,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn parses_native_persistence_rows() {
+        let rows = "task\tUpdater\tC:\\Users\\Public\\Downloads\\evil.exe\nservice\tGood\tC:\\Program Files\\Good\\good.exe\n";
+        let alerts = parse_native_persistence_rows(rows, 1);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].mitre.as_deref(), Some("T1053"));
     }
 }

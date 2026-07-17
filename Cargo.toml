@@ -13,6 +13,7 @@ members = [
     "crates/redoubt-selfdefense",
     "crates/redoubt-hunt",
     "crates/redoubt-cloud",
+    "crates/redoubt-store",
     "crates/redoubt-ipc",
     "crates/redoubt-respond",
     "crates/redoubt-sensor-poll",
@@ -23,6 +24,7 @@ members = [
     "crates/redoubt-corpus",
     "crates/redoubt-reason",
     "crates/redoubt-reason-train",
+    "crates/redoubt-eval",
 ]
 
 [workspace.package]
@@ -46,6 +48,7 @@ redoubt-selfdefense = { path = "crates/redoubt-selfdefense" }
 redoubt-hunt = { path = "crates/redoubt-hunt" }
 redoubt-reason = { path = "crates/redoubt-reason" }
 redoubt-cloud = { path = "crates/redoubt-cloud" }
+redoubt-store = { path = "crates/redoubt-store" }
 redoubt-respond = { path = "crates/redoubt-respond" }
 redoubt-sensor-poll = { path = "crates/redoubt-sensor-poll" }
 
@@ -60,3 +63,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sysinfo = "=0.30.13"
 notify = "6"
 libc = "0.2"
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2 = "0.10"
+hex = "0.4"

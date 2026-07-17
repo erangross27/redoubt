@@ -82,6 +82,7 @@ async fn process_poller(tx: mpsc::Sender<Event>) {
                 parent_name,
                 // Left Unknown here; the daemon's detection engine enriches it before the brain.
                 signature: redoubt_core::SignatureStatus::Unknown,
+                signer: None,
             };
 
             if tx

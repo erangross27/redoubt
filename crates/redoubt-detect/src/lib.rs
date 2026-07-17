@@ -52,7 +52,9 @@ impl DetectionEngine {
     pub fn enrich(&self, event: &mut Event) {
         if let EventKind::ProcessLaunched(p) = &mut event.kind {
             if let Some(exe) = p.exe.clone() {
-                p.signature = self.signatures.verify(&exe);
+                let details = self.signatures.verify(&exe);
+                p.signature = details.status;
+                p.signer = details.signer;
             }
         }
     }
@@ -113,6 +115,7 @@ mod tests {
             cmd: vec!["/bin/ls".into()],
             parent_name: None,
             signature: SignatureStatus::Unknown,
+            signer: None,
         }));
         engine.enrich(&mut event);
         if let EventKind::ProcessLaunched(p) = &event.kind {
@@ -135,6 +138,7 @@ mod tests {
             cmd: vec![exe],
             parent_name: None,
             signature: SignatureStatus::Unsigned,
+            signer: None,
         }));
         let alerts = engine.detect(&event, &Policy::default());
         assert!(!alerts.is_empty());

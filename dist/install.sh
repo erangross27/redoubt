@@ -96,6 +96,8 @@ launchctl unload "$PLIST" 2>/dev/null || true
 launchctl load -w "$PLIST"
 
 sleep 1
+echo "==> Running post-install health check"
+"$BIN_DIR/redoubtctl" doctor
 echo
 echo "==> Redoubt installed and running."
 echo "    Status:   $BIN_DIR/redoubtctl status"

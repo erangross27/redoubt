@@ -81,6 +81,11 @@ if ($userPath -notlike "*$InstallDir*") {
 }
 
 Start-Sleep -Seconds 1
+Write-Host "==> Running post-install health check"
+& (Join-Path $InstallDir "redoubtctl.exe") doctor
+if ($LASTEXITCODE -ne 0) {
+    throw "Redoubt post-install health check failed (exit $LASTEXITCODE)"
+}
 Write-Host ""
 Write-Host "==> Redoubt installed and running."
 Write-Host "    Status:  `"$InstallDir\redoubtctl.exe`" status"

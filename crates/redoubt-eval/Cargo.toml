@@ -1,0 +1,24 @@
+[package]
+name = "redoubt-eval"
+description = "Reproducible, labeled-corpus evaluation for Redoubt decision quality and latency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "redoubt-eval"
+path = "src/main.rs"
+
+[dependencies]
+redoubt-core = { workspace = true }
+redoubt-brain = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+sysinfo = { workspace = true }

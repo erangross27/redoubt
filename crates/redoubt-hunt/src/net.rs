@@ -137,11 +137,73 @@ fn enumerate_connections() -> Vec<Connection> {
     {
         lsof_connections()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
     {
-        // Windows uses `netstat -ano` + pid→image resolution; added in the cross-platform milestone.
+        windows_connections()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
         Vec::new()
     }
+}
+
+/// Enumerate Windows established TCP connections with their owning process using the stock
+/// `Get-NetTCPConnection` cmdlet. The command emits tab-delimited fields and never interpolates
+/// untrusted input into PowerShell source.
+#[cfg(target_os = "windows")]
+fn windows_connections() -> Vec<Connection> {
+    use std::collections::HashMap;
+    use std::process::Command;
+    use sysinfo::System;
+
+    let script = "Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | \
+                  ForEach-Object { Write-Output \"$($_.OwningProcess)`t$($_.RemoteAddress)`t$($_.RemotePort)\" }";
+    let output = match Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+    {
+        Ok(output) if output.status.success() => output,
+        Ok(output) => {
+            tracing::debug!(status = ?output.status.code(), "Get-NetTCPConnection failed; skipping beacon hunt");
+            return Vec::new();
+        }
+        Err(error) => {
+            tracing::debug!(%error, "PowerShell unavailable; skipping beacon hunt");
+            return Vec::new();
+        }
+    };
+    let mut system = System::new();
+    system.refresh_processes();
+    let names: HashMap<i32, String> = system
+        .processes()
+        .iter()
+        .map(|(pid, process)| (pid.as_u32() as i32, process.name().to_string()))
+        .collect();
+    parse_windows_connections(&String::from_utf8_lossy(&output.stdout), &names)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_connections(
+    text: &str,
+    process_names: &std::collections::HashMap<i32, String>,
+) -> Vec<Connection> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.trim().split('\t');
+            let pid = fields.next()?.parse::<i32>().ok()?;
+            let remote_ip = fields.next()?.trim().trim_matches('[').trim_matches(']');
+            let remote_port = fields.next()?.parse::<u16>().ok()?;
+            Some(Connection {
+                pid,
+                process: process_names
+                    .get(&pid)
+                    .cloned()
+                    .unwrap_or_else(|| format!("pid-{pid}")),
+                remote_ip: remote_ip.into(),
+                remote_port,
+            })
+        })
+        .collect()
 }
 
 /// Enumerate established outbound connections via `lsof` field mode (macOS/Linux).
@@ -266,5 +328,18 @@ mod tests {
             Some(("2606:4700::1".into(), 8443))
         );
         assert_eq!(parse_endpoint("garbage"), None);
+    }
+
+    #[test]
+    fn parses_windows_connection_rows_and_resolves_processes() {
+        let names = std::collections::HashMap::from([(4242, "implant.exe".to_string())]);
+        let connections = parse_windows_connections(
+            "4242\t93.184.216.34\t4444\r\n9999\t127.0.0.1\t80\r\n",
+            &names,
+        );
+        assert_eq!(connections.len(), 2);
+        assert_eq!(connections[0].process, "implant.exe");
+        assert_eq!(connections[0].remote_port, 4444);
+        assert_eq!(connections[1].process, "pid-9999");
     }
 }
